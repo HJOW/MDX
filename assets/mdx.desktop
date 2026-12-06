@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=MDX
+GenericName=Text & Markdown Editor
+Comment=저사양 PC를 위한 가벼운 텍스트 편집기 및 Markdown 뷰어
+Exec=mdx %F
+Terminal=false
+Categories=Utility;TextEditor;Development;
+MimeType=text/plain;text/markdown;text/x-markdown;
+StartupNotify=true
+Keywords=markdown;editor;mermaid;git;mcp;

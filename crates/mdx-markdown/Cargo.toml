@@ -1,0 +1,18 @@
+[package]
+name = "mdx-markdown"
+description = "MDX 마크다운: 문서 모드/텍스트 모드, 파싱, 문서 배치(화면/인쇄 공용)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+mdx-core.workspace = true
+mdx-syntax.workspace = true
+mdx-print.workspace = true
+pulldown-cmark.workspace = true
+image.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,15 @@
+[package]
+name = "mdx-syntax"
+description = "MDX 문법 강조: syntect 기반 언어별 토큰 분류 및 체크포인트 캐시"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+mdx-core.workspace = true
+syntect.workspace = true
+
+[lints]
+workspace = true

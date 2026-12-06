@@ -1,0 +1,27 @@
+%YAML 1.2
+---
+# MDX 자체 작성 문법 정의 (Apache License 2.0)
+name: INI
+file_extensions: [ini, cfg, conf, properties]
+scope: source.ini
+contexts:
+  main:
+    - match: '[;#].*$'
+      scope: comment.line.ini
+    - match: '^\s*\[[^\]]+\]'
+      scope: entity.name.section.ini
+    - match: '"'
+      scope: string.quoted.double.ini
+      push: double_string
+    - match: '\b(true|false|yes|no|on|off)\b'
+      scope: constant.language.ini
+    - match: '\b\d+(\.\d+)?\b'
+      scope: constant.numeric.ini
+    - match: '^\s*([^=:\s]+)\s*(?=[=:])'
+      scope: variable.other.key.ini
+  double_string:
+    - match: '"'
+      scope: string.quoted.double.ini
+      pop: true
+    - match: .
+      scope: string.quoted.double.ini

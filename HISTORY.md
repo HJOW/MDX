@@ -1,0 +1,696 @@
+# MDX 작업 기록 (HISTORY)
+
+> **작성 규칙 (반드시 지킬 것)**
+> 1. **새로 작성하는 내용은 무조건 문서 앞쪽에 넣는다.** 이전 내용은 뒤로 밀어 둔다. (최신 기록이 항상 위)
+>    - 새 작업 기록은 「결정 필요 사항」 절 바로 아래, 기존의 가장 최근 기록 **위**에 추가한다.
+>    - 기존 기록은 수정하지 않는다. 정정이 필요하면 새 기록에 "정정" 으로 적는다.
+> 2. 「결정 필요 사항」 절은 항상 이 작성 규칙 바로 아래(문서 최상단)에 둔다.
+>    - 새 결정 사항도 이 절의 **맨 앞**에 추가하고, 반드시 **추천안**을 함께 적는다.
+>    - 결정되면 이 절에서 항목을 지우고, 그날 작업 기록에 「확정된 결정」으로 결과를 남긴다.
+> 3. 작업 기록 형식: `## YYYY-MM-DD — 제목` → 작업 내용 / 변경 파일 / 검증 / 인수인계 사항
+> 4. 작업 후 PLAN.md 의 완료 항목도 `[x]` 로 체크한다.
+
+---
+
+## 결정 필요 사항 (미결)
+
+> 현재 미결 사항 없음 (D-01 ~ D-20 은 모두 확정됨; D-14 는 Apache-2.0 으로 정정됨).
+
+---
+
+## 2026-12-06 — 프로젝트 라이선스를 Apache License 2.0 으로 변경 (D-14 정정)
+
+### 정정 내용 (D-14)
+- 기존 `D-14` 에서 확정했던 프로젝트 라이선스 `MIT` 를 사용자 요청에 따라 **`Apache-2.0` (Apache License, Version 2.0)** 으로 변경했다.
+- 제3자 구성 요소(Visual Studio Code MIT 이식 코드 및 의존 크레이트)의 원본 라이선스 고지(`THIRD_PARTY_NOTICES.md`, `mdx-git` 출처 주석 등)는 그대로 유지했다.
+
+### 작업 내용
+1. `LICENSE` 파일을 Apache License, Version 2.0 (January 2004) 전문 및 저작권 고지(`Copyright 2026 MDX Contributors (HJOW)`)로 교체.
+2. 루트 `Cargo.toml` 의 `[workspace.package].license` 를 `"Apache-2.0"` 으로 변경하고, 워크스페이스 하위 11개 크레이트(`crates/*/Cargo.toml`) 모두에 `license.workspace = true` 를 명시해 `cargo metadata` 기준 전 크레이트가 `Apache-2.0` 을 상속하도록 통일.
+3. Windows 실행 파일 리소스(`crates/mdx-launcher/build.rs` 의 `LegalCopyright`), `README.md`, 자체 작성 문법 정의 7종(`assets/syntaxes/*.sublime-syntax`) 및 `crates/mdx-syntax/src/lib.rs`, `PLAN.md` 의 MDX 자체 라이선스 표기를 `Apache License 2.0` 으로 갱신.
+
+### 변경 파일
+- `LICENSE`, `Cargo.toml`, `README.md`, `PLAN.md`, `HISTORY.md`
+- `crates/*/Cargo.toml` (11개 전체)
+- `crates/mdx-launcher/build.rs`, `crates/mdx-syntax/src/lib.rs`
+- `assets/syntaxes/{dockerfile,ini,kotlin,powershell,sql,toml,typescript}.sublime-syntax`
+
+### 검증
+- `cargo metadata --no-deps --format-version 1`: 워크스페이스 11개 크레이트 모두 `license = "Apache-2.0"` 확인.
+- `cargo check --workspace` 통과 및 `THIRD_PARTY_NOTICES.md` 제3자 MIT 고지 보존 확인.
+
+### 인수인계 사항
+- 새로 배포판을 패키징(`scripts\dist.bat` / `scripts/dist.sh`)하면 변경된 Apache-2.0 `LICENSE` 와 `mdx.exe` 의 `LegalCopyright` 버전 정보가 자동 반영된다.
+
+---
+
+## 2026-12-06 — SQL 문법 강조, 프로그래밍 언어 선택 창 UI 개선 및 배포판 최종 검증 (Phase 15 & Phase 12.5)
+
+### 작업 내용
+1. **SQL 문법 강조 지원 (`15.1`, `15.2`, `15.3`)**:
+   - `assets/syntaxes/sql.sublime-syntax`: MIT 라이선스 자체 작성 SQL 문법 정의 추가(표준 ANSI SQL CTE·윈도우 함수·DDL/DML/TCL 및 PostgreSQL `$$...$$`·`::`, MySQL `#` 주석·백틱, T-SQL `[...]`·`@var`, PL/SQL `:bind`, `$1` 파라미터, 다중 줄 주석/문자열).
+   - `crates/mdx-syntax/src/lib.rs`: `EXTRA_SYNTAXES` 에 `sql` 및 방언 별칭(`postgres`, `postgresql`, `mysql`, `mariadb`, `sqlite`, `tsql`, `plsql`) 등록 및 `get_syntax` 대소문자 정규화(거대 기본 문법 세트 초기화 없이 경량 지연 컴파일).
+   - `crates/mdx-core/src/language.rs`: `sql` 확장자를 `["sql", "ddl", "dml", "psql", "pgsql", "mysql", "sqlite"]` 로 보강.
+   - `crates/mdx-markdown/src/layout.rs`: Markdown 문서 모드 ```` ```sql ```` 코드 블록 강조 단위 테스트 추가.
+2. **프로그래밍 언어 선택 창 UI 점검 및 개선 (`crates/mdx-app/src/app.rs`, `state.rs`)**:
+   - 기존 점검에서 발견한 결함(검색창 없음, 현재 선택 언어 미표시, 불균일한 버튼 폭, 정렬 부재, 확장자 힌트 없음, `Enter` 선택 불가, 메뉴/상태표시줄 호출 경로 불일치, 비-Markdown 언어 전환 시 `view_mode` 미보정, 커스텀 확장 언어 이름 조회 누락, `lang_picker_*` i18n 하드코딩)을 모두 개선.
+   - `draw_language_picker`, `filter_and_sort_languages`, `format_language_picker_row` 구현: `Plain Text` 최상단 고정 + 이름순 정렬, 이름/ID/확장자(`.ddl` 등) 실시간 검색 + 열림 시 자동 포커스 + `Enter` 첫 항목 즉시 선택 + `Esc` 닫기, 현재 언어 배지 및 `✓` 선택 강조, 균일한 전체 폭 행(`420pt` 기본 폭), 일치 개수 표시.
+   - 메뉴 바(`보기 → 언어 지정…`, `보기 → 설정`) 및 상태 표시줄 클릭이 모두 커맨드 레지스트리(`VIEW_SET_LANGUAGE`, `VIEW_SETTINGS`)를 경유해 검색 초기화/포커스 동작이 일관되도록 정리.
+3. **사용자 문서 갱신 및 최종 배포판·용량·메모리·MCP 검증 (`12.5`, `15.3`)**:
+   - `README.md`, `docs/USER_GUIDE.md` 를 경량 런처+동적 라이브러리 구조, 별도 설정 창/기본 글꼴, Windows `.md` 기본 프로그램 등록, SQL 문법 강조, 개선된 언어 선택 창에 맞게 최신화.
+
+### 변경 파일
+- `assets/syntaxes/sql.sublime-syntax`
+- `crates/mdx-core/src/language.rs`
+- `crates/mdx-syntax/src/lib.rs`
+- `crates/mdx-markdown/src/layout.rs`
+- `crates/mdx-app/src/{app.rs,state.rs}`
+- `README.md`, `docs/USER_GUIDE.md`, `PLAN.md`, `HISTORY.md`
+
+### 검증
+- `cargo test --workspace`: **91개 통과, 실패 0** (SQL 다중 줄 주석/방언 테스트, Markdown SQL 코드 블록 테스트, 언어 선택 창 정렬/검색 테스트, Windows `.md` 격리 레지스트리 테스트, 폰트 메타데이터 스캔 테스트, 런처 경로 해석 테스트 포함).
+- `cargo clippy --workspace --all-targets -- -D warnings`: 경고 0.
+- `cargo clippy --workspace --all-targets --target x86_64-unknown-linux-gnu -- -D warnings`: 경고 0.
+- `scripts\dist.bat x64` (`dist\mdx-0.1.0-windows-x86_64.zip`, `12,719,378` B):
+  - **`mdx.exe`: `306,688` B (약 299.5 KB — 기존 단일 실행 파일 대비 ~99% 감소)**
+  - `mdx_app.dll`: `30,169,600` B (동일 폴더 배치)
+  - `mdx-mcp.exe`: `830,464` B
+- `scripts\dist.bat arm64` (`dist\mdx-0.1.0-windows-arm64.zip`, `11,623,600` B):
+  - **`mdx.exe`: `300,544` B (약 293.5 KB)**
+  - `mdx_app.dll`: `24,689,664` B (동일 폴더 배치)
+  - `mdx-mcp.exe`: `719,872` B
+- 배포판(`dist\mdx-0.1.0-windows-x86_64\`) 실행 실측:
+  - `mdx.exe --measure-mem 1.5`: `renderer=glow private_mb=105.03 working_set_mb=97.92` (512MB 이내).
+  - `mdx.exe --bench-large 1024` (1GB, 13,421,774줄): `elapsed_s=5.84 peak_private_mb=35.68 peak_working_set_mb=42.06` (512MB 이내).
+  - `mdx-mcp.exe --headless`: `initialize` + `tools/list` 정상 응답 및 `app_registerMdAssociation` 노출 확인.
+
+### 인수인계 사항
+- 로컬 Windows 환경에서 수행 가능한 모든 단계(Phase 0~10, Phase 11 중 `11.1`/`11.2`/`11.5`~`11.8`, Phase 12~15 전체 + 언어 선택 창 UI 개선)를 완료했다.
+- 남은 미실행 항목은 Linux 호스트 전용 검증 2건(`11.3` Linux x86-64 실기 배포/실행, `11.4` Linux ARM64 → Windows ARM64 교차 빌드)뿐이며, `.github/workflows/ci.yml` 및 `scripts/dist.sh`(`libmdx_app.so`/`mdx_app.dll` 포함)에 자동화 구성이 완료되어 있다.
+
+---
+
+## 2026-12-06 — Windows 전용 `.md` 파일 기본 프로그램 등록 기능 구현 (Phase 14)
+
+### 작업 내용
+1. **Windows 전용 파일 연결 모듈 (`crates/mdx-app/src/win_assoc.rs`, `14.1`, `14.2`, `14.4`)**:
+   - 관리자 권한 없이 동작하는 현재 사용자 레지스트리(`HKCU\Software\Classes\MDX.Markdown`, `Applications\mdx.exe`, `.md\OpenWithProgids`, `MDX\Capabilities\FileAssociations`, `RegisteredApplications`) 등록/해제 및 실행 파일 경로 일치 여부 조회(`MdAssocStatus`) 구현.
+   - 변경 직후 `SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, ...)` 로 탐색기 연결 캐시를 즉시 갱신하고, 이미 다른 프로그램이 Windows `UserChoice` 에 고정되어 있는 경우 OS 보안 정책을 우회하지 않고 공식 `SHOpenWithDialog` 또는 `ms-settings:defaultapps` 로 사용자가 확정할 수 있도록 안내.
+   - 실제 사용자 연결을 건드리지 않도록 `HKCU\Software\MDX_AssocTest_<pid>` 임시 하위 키로 격리한 등록/경로 불일치 감지/재등록/해제 단위 테스트 추가.
+2. **커맨드 및 별도 설정 창 UI (`14.3`)**:
+   - `mdx_core::command::ids`: `APP_REGISTER_MD_ASSOCIATION` / `APP_UNREGISTER_MD_ASSOCIATION` 추가 및 Windows 빌드(`#[cfg(windows)]`)에서만 레지스트리 등록.
+   - `settings_ui.rs`: Windows 전용 「Windows 파일 연결 (.md)」 섹션 추가(상태 표시, 등록/해제 버튼, Windows 기본 앱 설정 열기 버튼; Linux 빌드에서는 완전 제외).
+
+### 변경 파일
+- `crates/mdx-core/src/command.rs`
+- `crates/mdx-app/src/{lib.rs,win_assoc.rs,state.rs,settings_ui.rs}`
+- `PLAN.md`, `HISTORY.md`
+
+### 검증
+- `cargo test --workspace`: **88개 통과, 실패 0** (`win_assoc::tests::registers_detects_path_change_and_unregisters_in_isolated_registry_root` 통과).
+- `cargo clippy --workspace --all-targets -- -D warnings`: 경고 0.
+- `cargo clippy --workspace --all-targets --target x86_64-unknown-linux-gnu -- -D warnings`: 경고 0 (Linux 조건부 컴파일 경로 검증).
+
+### 인수인계 사항
+- 다음 작업 단위: **Phase 15 (SQL 문법 강조 지원)** 및 **프로그래밍 언어 선택 창 UI 점검·개선**.
+
+---
+
+## 2026-12-06 — 별도 OS 설정 창 분리 및 기본 글꼴 설정 기능 구현 (Phase 13)
+
+### 작업 내용
+1. **별도 OS 설정 창 (`13.1`)**:
+   - `crates/mdx-app/src/settings_ui.rs` 신설: `egui::Context::show_viewport_immediate` 를 사용해 설정 창을 메인 창과 분리된 독립 OS 창으로 표시(다중 뷰포트 미지원 환경은 `ViewportClass::EmbeddedWindow` 폴백).
+   - 창 닫기(`close_requested`)·`Esc` 닫기 및 이미 열려 있을 때 재호출 시 `ViewportCommand::Focus` 전송 연동.
+2. **기본 글꼴 설정 코어·경량 스캔·즉시 반영 (`13.2`, `13.3`, `13.4`)**:
+   - `mdx_core::config::AppConfig` 에 `font_family: Option<String>` 추가 및 구버전 TOML 하위 호환 테스트 보강.
+   - `crates/mdx-app/src/fonts.rs`: Windows 레지스트리(`HKLM`/`HKCU` Fonts) 및 Linux `fc-list`/표준 폰트 폴더에서 파일 바이트를 읽지 않고 패밀리명·파일 경로·TTC 인덱스 메타데이터만 경량 수집(`discover_available_fonts`)하여 512MB 메모리 상한을 보호하고, 사용자가 선택한 글꼴 파일 1종만 온디맨드 로드(`ctx.set_fonts`)하여 재시작 없이 즉시 반영.
+   - 설정 창 내 기본 글꼴 검색/목록 선택, 「시스템 기본값」 복원, 실시간 한글·영문·코드 미리보기 UI 및 `assets/i18n/{ko,en}.toml` 문자열 리소스 추가.
+
+### 변경 파일
+- `crates/mdx-core/src/config.rs`
+- `crates/mdx-app/src/{lib.rs,fonts.rs,settings_ui.rs,state.rs,app.rs}`
+- `assets/i18n/{ko.toml,en.toml}`
+- `PLAN.md`, `HISTORY.md`
+
+### 검증
+- `cargo test --workspace`: **87개 통과, 실패 0** (`fonts` 레지스트리 정규화·시스템 글꼴 스캔 테스트, `config` `font_family` 하위 호환 테스트, `i18n` 키 일치 테스트 포함).
+- `cargo clippy --workspace --all-targets -- -D warnings`: 경고 0.
+- `cargo clippy --workspace --all-targets --target x86_64-unknown-linux-gnu -- -D warnings`: 경고 0.
+
+### 인수인계 사항
+- 다음 작업 단위: **Phase 14 (Windows 전용 `.md` 기본 프로그램 등록 — `HKCU\Software\Classes` 등록/해제, `SHChangeNotify`, 공식 기본 앱 선택 안내, 별도 설정 창 Windows 전용 섹션 및 격리 단위 테스트)**.
+
+---
+
+## 2026-12-06 — D-17~D-20 확정 및 주 구현 동적 라이브러리 분리·경량 런처·스플래시 구현 (Phase 12)
+
+### 확정된 결정 (D-17 ~ D-20)
+- **D-17**: (A) 초경량 런처(`mdx-launcher` → `mdx`) + 본체 `cdylib`(`mdx-app` → `mdx_app.dll` / `libmdx_app.so`) 명시적 동적 로딩(`LoadLibraryExW` / `dlopen`) + OS 네이티브 경량 스플래시.
+- **D-18**: (A) 별도 OS 뷰포트 창(`show_viewport_immediate`) + 단일 「기본 글꼴(`font_family`)」 설정(시스템 폰트 메타데이터 경량 스캔 + 선택 파일 1종 온디맨드 로드).
+- **D-19**: (A) 현재 사용자 레지스트리(`HKCU\Software\Classes`) 기반 `.md` 연결 등록 + 공식 Windows 기본 앱 선택 안내 연동(관리자 권한 불필요).
+- **D-20**: (A) 자체 작성 MIT `assets/syntaxes/sql.sublime-syntax` 내장 + 표준 SQL·주요 방언 및 Markdown 코드 블록 별칭 지원.
+
+### 작업 내용
+1. **`mdx-app` 동적 라이브러리 전환 (`12.1`)**:
+   - `crates/mdx-app/Cargo.toml`: `crate-type = ["cdylib", "rlib"]` 설정(Windows `mdx_app.dll`, Linux `libmdx_app.so`, 단위/통합 테스트용 `rlib`).
+   - `crates/mdx-app/src/lib.rs`: 기존 `main.rs` 이관 + `#[unsafe(no_mangle)] pub extern "C" fn mdx_entry(on_gui_ready: Option<SplashCloseCallback>) -> i32` C ABI 진입점(`catch_unwind` 보호) 및 본체 창 준비 완료 시 스플래시 종료 콜백 1회 호출(`OnceSplashCloser`) 연결.
+2. **초경량 런처 `mdx-launcher` 및 네이티브 스플래시 (`12.2`, `12.3`, `12.4`)**:
+   - `crates/mdx-launcher`: 외부 의존성 0개(`std` + OS FFI만 사용), Windows 아이콘/버전 리소스 `build.rs` 이관.
+   - `loader.rs`: 실행 파일 동일 경로(`current_exe().parent()`) 기준 `LoadLibraryExW` / `dlopen` 명시적 로드 및 `mdx_entry` 심볼 조회, 누락/오류 시 콘솔 및 Windows GUI 오류 메시지 상자 안내.
+   - `splash.rs`: GUI 모드에서 라이브러리 로딩 시작 전에 즉시 띄우는 보더리스 스플래시 창(Windows Win32 GDI 카드+로고, Linux `libX11.so.6` 런타임 `dlopen` 폴백), CLI/헤드리스 인자 실행 시 생략.
+3. **배포 스크립트 갱신 (`12.5` 선행)**:
+   - `scripts/dist.bat`, `scripts/dist.sh`: `-p mdx-launcher -p mdx-app -p mdx-mcp` 빌드 후 실행 파일과 동일 폴더에 `mdx_app.dll` / `libmdx_app.so` 함께 패키징하도록 수정.
+
+### 변경 파일
+- `Cargo.toml`
+- `crates/mdx-app/Cargo.toml`, `crates/mdx-app/src/lib.rs` (기존 `src/main.rs`, `build.rs` 제거)
+- `crates/mdx-launcher/{Cargo.toml,build.rs}`, `crates/mdx-launcher/src/{main.rs,loader.rs,splash.rs}`
+- `scripts/{dist.bat,dist.sh}`
+- `PLAN.md`, `HISTORY.md`
+
+### 검증
+- `cargo test --workspace`: **85개 통과, 실패 0** (`mdx-launcher` 경로 해석 테스트 포함).
+- `cargo clippy --workspace --all-targets -- -D warnings`: 경고 0.
+- `cargo clippy --workspace --all-targets --target x86_64-unknown-linux-gnu -- -D warnings`: 경고 0.
+- 런타임 동적 로딩 스모크 테스트: `mdx.exe --version`, `mdx.exe --info AGENTS.md`, `mdx.exe --measure-mem 0.5` (`renderer=glow private_mb=104.96 working_set_mb=100.02`) 정상 통과.
+
+### 인수인계 사항
+- `12.5` 의 최종 `dist` 프로파일 빌드·용량 실측·zip 배포 검증은 Phase 13~15 및 언어 선택 창 점검 완료 후 일괄 검증한다.
+- 다음 작업 단위: **Phase 13 (별도 설정 창 OS 뷰포트 전환 및 기본 글꼴 설정)**.
+
+---
+
+## 2026-12-06 — 추가 요구사항 4건 분석 및 계획 수립 (Phase 12 ~ Phase 15)
+
+### 작업 내용
+1. **`AGENTS.md`, `PLAN.md`, `HISTORY.md` 및 현행 코드베이스 점검 (`12.0`)**:
+   - 현행 단일 바이너리(`crates/mdx-app`), 내부 플로팅 설정 창(`app.rs`), 글꼴 로더(`fonts.rs`, `config.rs`), 배포 스크립트(`scripts/dist.bat`, `scripts/dist.sh`), 문법 강조(`mdx-syntax`, `mdx-core::language`) 구조를 확인하여 추가 요구사항 4건의 설계 및 단계별 계획을 수립.
+2. **`PLAN.md` 갱신**:
+   - §1 목표 요약 표, §2 아키텍처(설계 원칙 7, `mdx-launcher` + `mdx-app` `cdylib` 의존 구조, 디렉터리 구조, 기술 스택), §5 위험 요소와 대응에 신규 설계 반영.
+   - §3 단계별 계획에 **Phase 12**(주 구현 동적 라이브러리 분리 및 로딩 스플래시), **Phase 13**(별도 설정 창 전환 및 기본 글꼴 설정), **Phase 14**(Windows 전용 `.md` 기본 프로그램 등록), **Phase 15**(SQL 문법 강조 지원) 세부 체크리스트 추가 (`12.0` 완료 체크).
+3. **`HISTORY.md` 갱신**:
+   - 최상단 「결정 필요 사항 (미결)」 절에 `D-17` ~ `D-20` 과 각각의 추천안 정리.
+
+### 변경 파일
+- `PLAN.md`
+- `HISTORY.md`
+
+### 검증
+- `PLAN.md` 의 단계별 번호, 크레이트 구성, 위험 요소 대응 및 `HISTORY.md` 의 최신순 기록/결정 사항 작성 규칙 준수 확인.
+
+### 인수인계 사항
+- 사용자에게 **결정 필요 사항 `D-17` ~ `D-20` (추천안 A)** 확정 여부를 확인받은 뒤 `⏸` 표시를 해제하고 **Phase 12 → Phase 13 → Phase 14 → Phase 15** 순서로 구현 및 검증을 진행하면 된다.
+- Phase 12 구현 시 주의점:
+  - 임포트 라이브러리 정적 링크가 아닌 런타임 명시적 동적 로딩(`LoadLibraryExW` / `dlopen`)을 써야 스플래시 이미지가 라이브러리 로딩 **중**에 즉시 표시된다.
+  - `mdx-app` 은 단위/통합 테스트 유지를 위해 `crate-type = ["cdylib", "rlib"]` 로 구성하고, `mdx-launcher`(`[[bin]] name = "mdx"`)는 `mdx-app` 을 Cargo 의존성에 넣지 않아야 실행 파일 용량이 수백 KB로 유지된다.
+  - `scripts/dist.bat`, `scripts/dist.sh`, `.github/workflows/ci.yml` 모두 실행 파일과 동일 폴더에 `mdx_app.dll` / `libmdx_app.so` 가 위치하도록 함께 갱신해야 한다.
+
+---
+
+## 2026-12-06 — 배포 패키지(Windows x64/ARM64), 라이선스·리소스·CI 및 사용자 설명서 완성 (Phase 11)
+
+### 작업 내용
+1. **라이선스 및 제3자 고지 (`11.5`)**:
+   - MIT `LICENSE` 추가.
+   - `scripts/gen_notices.ps1` (`cargo metadata --format-version 1`) 작성 및 `THIRD_PARTY_NOTICES.md` 생성(Visual Studio Code MIT 고지 + 520개 의존 크레이트 목록; 필수 GPL/LGPL 크레이트 없음 확인).
+2. **실행 파일 리소스 및 데스크톱 메타데이터 (`11.6`)**:
+   - `crates/mdx-app/build.rs`: Windows 대상 빌드 시 32x32 아이콘(`mdx.ico`) + `VERSIONINFO` 리소스 자동 생성 및 `rc.exe` 링크 연결.
+   - `assets/mdx.desktop`: Linux 데스크톱 엔트리 추가, `scripts/dist.sh` / `scripts/dist.bat` 가 `docs/` 및 `.desktop` 도 함께 패키징하도록 갱신.
+3. **CI 및 문서 (`11.3`, `11.7`, `11.8`)**:
+   - `.github/workflows/ci.yml`: Windows x64, Windows ARM64, Linux x86-64 (GUI/CUPS 패키지 설치 포함), Linux ARM64 → Windows ARM64 (`cargo-xwin`) 워크플로 작성.
+   - `docs/USER_GUIDE.md` 작성 및 `README.md` 를 현재 구현 사양에 맞게 최신화.
+
+### 변경 파일
+- `LICENSE`, `THIRD_PARTY_NOTICES.md`, `README.md`
+- `crates/mdx-app/build.rs`, `assets/mdx.desktop`
+- `scripts/{dist.bat,dist.sh,gen_notices.ps1}`
+- `.github/workflows/ci.yml`
+- `docs/USER_GUIDE.md`, `PLAN.md`, `HISTORY.md`
+
+### 검증
+- `cargo test --workspace`: **84개 통과, 실패 0**.
+- `cargo clippy --workspace --all-targets -- -D warnings`: 경고 0, 오류 0.
+- `cargo clippy --workspace --all-targets --target x86_64-unknown-linux-gnu -- -D warnings`: Linux 조건부 컴파일 경로 포함 경고 0, 오류 0.
+- `scripts\dist.bat x64`: `dist\mdx-0.1.0-windows-x86_64.zip` (`12,538,230` B) 생성 확인.
+- `scripts\dist.bat arm64`: `dist\mdx-0.1.0-windows-arm64.zip` (`11,330,959` B) 교차 빌드 생성 확인 (`11.2`).
+- 릴리스(`dist` 프로파일) 메모리 실측:
+  - `--measure-mem 1.5`: `renderer=glow private_mb=109.81 working_set_mb=110.57`
+  - `--bench-large 1024` (1GB, 13,421,774줄): `elapsed_s=8.15 peak_private_mb=35.57 peak_working_set_mb=41.75` (512MB 이내).
+- 미실행 항목 안내: `11.3`(실제 Linux 환경 링크/실행) 은 로컬 WSL VM 기동 타임아웃(`CreateVm ERROR_TIMEOUT`)으로, `11.4`(실제 Linux ARM64 호스트 `cargo-xwin`) 는 해당 호스트 미보유로 미실행(`.github/workflows/ci.yml` 에서 실행되도록 구성함).
+
+### 인수인계 사항
+- 로컬 Windows 환경에서 검증 가능한 모든 Phase(0~10 전체, Phase 11 중 `11.1`, `11.2`, `11.5`~`11.8`) 완료. 원격 저장소 푸시 시 `.github/workflows/ci.yml` 에서 `11.3` / `11.4` 자동 검증을 확인하면 됨.
+
+## 2026-12-06 — 선언형·WASM 코드 확장 런타임 및 확장 관리 UI 구현 (Phase 10)
+
+### 작업 내용
+1. **`mdx-core::language` 동적 언어 오버레이 (`10.2`)**:
+   - `set_custom_languages`, `all_languages` 및 인터닝 캐시를 추가해 확장 확언(언어 ID/확장자/파일명)이 파일 열기·언어 선택 창에 즉시 반영되도록 구성.
+2. **`mdx-ext-host` WASM 런타임 및 선언형 로더 (`10.2`, `10.3`, `10.4`)**:
+   - `wasm_runtime.rs`: 순수 Rust `wasmi 2.0.5` (`portable-dispatch`, `validate`) 기반 샌드박스 호스트 구현. `"mdx"` 호스트 ABI(`mdx_notify`, `mdx_log`, `mdx_get_text_len`, `mdx_get_text`, `mdx_replace_range`, `mdx_get_command`, `mdx_get_args`, `mdx_set_result`, `mdx_execute_command`) 제공 (`wasmi` 2.0.5 `Caller::get_export` 이슈 우회를 위해 인스턴스 생성 직후 `guest_memory` 핸들 직접 보관).
+   - 메모리·실행 시간 제한: 모듈별 `MAX_EXT_MEMORY_BYTES` (8MB), 전체 `BudgetKind::Extensions` (32MB) 예약, 명령당 `MAX_EXT_FUEL` (5,000,000 명령어) 연료 제한.
+   - `lib.rs`: `discover_all` 및 `load_contributions` 로 언어/문법(`.sublime-syntax`)/테마(TOML)/단축키/WASM 모듈 로드 및 경로 탈출(`..`) 차단.
+3. **`mdx-app` 확장 UI 및 적용 (`ext_ui.rs`, `app.rs`, `state.rs`, `main.rs`, `10.2`, `10.5`)**:
+   - 문법 강조(`SyntaxEngine::register_custom_syntax`), 확장 커스텀 테마(`AppConfig::custom_theme`), 확장/사용자 단축키 매칭(`match_custom_shortcut`), WASM 커맨드 `CommandRegistry` 동적 등록/해제(MCP 노출 자동 연동), 사이드바 확장 관리 패널(사용/사용 안 함 토글, 다시 불러오기, 메모리 예산 표시, 오류 보고) 연결.
+4. **가이드 및 예제 (`10.6`)**:
+   - `docs/EXTENSIONS.md` 확장 개발 가이드 작성.
+   - `extensions/example-wasm-wordcount/` (`extension.toml`, `wordcount.wat`, `wordcount.wasm`) WASM 코드 확장 예제 추가.
+
+### 변경 파일
+- `Cargo.toml`, `Cargo.lock` (`wasmi 2`, dev-dep `wat 1`)
+- `crates/mdx-core/src/language.rs`
+- `crates/mdx-ext-host/Cargo.toml`, `crates/mdx-ext-host/src/{lib.rs,wasm_runtime.rs}`
+- `crates/mdx-app/src/{main.rs,state.rs,app.rs,ext_ui.rs}`
+- `extensions/example-wasm-wordcount/{extension.toml,wordcount.wat,wordcount.wasm}`
+- `docs/EXTENSIONS.md`, `PLAN.md`, `HISTORY.md`
+
+### 검증
+- `cargo test --workspace`: **84개 통과, 실패 0** (`mdx-ext-host` WASM 호스트 API/연료 제한 테스트 + `mdx-app` 선언형/WASM 예제 실행/비활성화 통합 테스트 포함).
+- `cargo clippy --workspace --all-targets -- -D warnings`: 경고 0, 오류 0.
+
+### 인수인계 사항
+- 다음 작업 단위: **Phase 11 (배포 및 품질 — MIT `LICENSE`, `THIRD_PARTY_NOTICES.md` 갱신, Windows 아이콘/버전 리소스 및 Linux `.desktop`, CI 워크플로, 사용자 설명서, `dist.bat` / `dist.sh` 배포 및 크로스 빌드 검증)**.
+
+## 2026-12-06 — 로컬 MCP stdio 서버·헤드리스 모드·리소스 및 파괴적 커맨드 확인 구현 (Phase 9)
+
+### 작업 내용
+1. **`mdx-mcp` stdio JSON-RPC 2.0 서버 (`9.3`, `9.5`, `9.6`)**:
+   - `McpSession`: `initialize` (`2024-11-05`), `ping`, `notifications/*` 무응답 처리, `tools/list`, `tools/call` (sanitize 이름 → 원본 커맨드 ID 역매핑), `resources/list`, `resources/read` 구현.
+   - `IpcBackend`: 실행 중인 `mdx` 의 사용자 전용 로컬 IPC(`mdx_core::ipc`, `MDX_IPC_ENDPOINT` 격리 테스트 지원) 로 중계하며, 미실행 시 `mcp_auto_launch` / `--headless` 에 따라 GUI 자동 실행 후 실패 시 `mdx --headless-mcp` 폴백 또는 직접 헤드리스 자식 프로세스 기동·종료.
+2. **`mdx-app` MCP 연동·헤드리스·확인 모달 (`9.2`, `9.4`, `9.5`, `9.6`, `9.7`)**:
+   - `state.rs`: 모든 MCP 노출 커맨드에 JSON `args_schema` 점검·보완(`edit.find`, `edit.replace` 포함) 및 검증 테스트 추가. 열린 문서 본문 리소스(`mdx://tab/{id}`, 대용량 2MB 상한) + `mdx://workspace/info` 제공.
+   - `app.rs`: `mcp.listResources` / `mcp.readResource` IPC 핸들러, `mcp_confirm_destructive` 활성화 시 파괴적 커맨드 실행 전 확인 모달("실행 허용 / 거부") 및 설정 UI 토글 추가.
+   - `main.rs`: `mdx --headless-mcp` 모드 구현(대화상자가 필요한 커맨드만 거부, 파일/검색/Git/편집/PDF 등 UI 불필요 커맨드 직접 처리).
+3. **문서 (`9.8`)**:
+   - `docs/MCP_SETUP.md`: Claude Desktop, VS Code, Cursor 설정 예시, `--headless` 사용법, 리소스/도구 점검표 작성.
+
+### 변경 파일
+- `crates/mdx-core/src/ipc.rs`
+- `crates/mdx-mcp/Cargo.toml`, `crates/mdx-mcp/src/{lib.rs,main.rs}`
+- `crates/mdx-app/src/{main.rs,state.rs,app.rs}`
+- `docs/MCP_SETUP.md`
+- `PLAN.md`, `HISTORY.md`
+
+### 검증
+- `cargo test --workspace`: **80개 통과, 실패 0** (`mdx-mcp` JSON-RPC/IPC 왕복 4개 + `mdx-app` MCP 스키마/리소스 검사 포함).
+- `cargo clippy --workspace --all-targets -- -D warnings`: 경고 0, 오류 0.
+- 실제 프로세스 스모크 테스트: `mdx-mcp.exe --headless` 가 `mdx.exe --headless-mcp` 를 기동해 `initialize` → `tools/list` → `resources/list` 응답 정상 확인.
+
+### 인수인계 사항
+- 다음 작업 단위: **Phase 10 (확장 기능 — 선언형 기여(언어·문법·테마·단축키) 적용, `wasmi` WASM 코드 확장 런타임 및 호스트 API, Extensions 예산/연료 제한, 확장 관리 UI, 개발 가이드 및 예제)**.
+
+## 2026-12-06 — Git 소스 제어, Diff·헝크 스테이징, 기록 비교 및 Blame 구현 (Phase 8)
+
+### 작업 내용
+1. **`mdx-core` 커맨드 확장**:
+   - `command::ids` 에 `git.stageAll`, `git.unstageAll`, `git.stageHunk`, `git.revertHunk`, `git.renameBranch`, `git.deleteBranch`, `git.sync`, `git.stashApply`, `git.stashPop`, `git.stashDrop`, `git.fileHistory`, `git.compareCommit`, `git.blame`, `git.resolveConflict`, `git.init`, `git.clone` ID 추가.
+2. **`mdx-git` 핵심 기능 구현 (`8.2` ~ `8.16`)**:
+   - `cli.rs`: Git 버전 검사(`MIN_GIT_VERSION = 2.25.0`, 미설치/구버전 오류 처리), `run_with_stdin` (`git apply` 파이프 전달), 파일/폴더 기준 저장소 루트·`.git` 경로(`--absolute-git-dir`) 탐색.
+   - `diff.rs`: `parse_unified_diff`, 나란히(Side-by-Side) 정렬(`to_side_by_side`), 편집기 여백 변경 표시 계산(`gutter_marks_from_diff`), 단일 헝크 및 선택 줄 범위 패치 생성(`build_hunk_patch`, `build_selection_patch`).
+   - `ops.rs`: 스테이징/취소/버리기, 커밋(amend·stageAll), 브랜치 관리(목록/체크아웃/생성/이름변경/삭제), 원격 작업(fetch/pull/push/sync), 스태시(저장/적용/꺼내기/삭제), 커밋·파일 기록 + 선택 버전 비교(`diff_commit_against_working` / `diff_commit_against_parent` / `diff_between_commits` / `show_file_at_commit`), Blame(`git blame --line-porcelain`), `init`/`clone`, 병합 충돌 블록 탐지 및 수락(`Current`/`Incoming`/`Both`).
+3. **`mdx-app` UI 및 감시 연동 (`git_ui.rs`, `app.rs`, `state.rs`)**:
+   - 사이드바 Git 패널(변경/브랜치/스태시/기록 하위 탭), 상태 표시줄 브랜치·ahead/behind 배지, `.git/index`/`HEAD` 변경 감시 디바운스(300ms), 편집기 여백 변경 줄 표시(Windows `\\?\` 접두사 정규화 포함), 병합 충돌 상단 배너, 나란히/인라인 Diff·선택 줄 패치 적용 모달, Blame 모달, 설정의 자동 fetch 주기 연결.
+   - 전체 Git 커맨드를 `CommandRegistry<AppState>` 에 등록 (팔레트/MCP 공용).
+
+### 변경 파일
+- `crates/mdx-core/src/command.rs`
+- `crates/mdx-git/Cargo.toml`, `crates/mdx-git/src/{lib.rs,cli.rs,diff.rs,ops.rs}`
+- `crates/mdx-app/src/{main.rs,state.rs,app.rs,git_ui.rs}`
+- `PLAN.md`, `HISTORY.md`
+
+### 검증
+- `cargo test --workspace`: **78개 통과, 실패 0** (`mdx-git` Diff/선택 패치/충돌 해결/임시 저장소 종단 테스트 8개 + `mdx-app` Git 커맨드·여백 마크·버전 비교·Blame 통합 테스트 `git_commands_handle_status_commit_history_compare_and_conflict` 포함).
+- `cargo clippy --workspace --all-targets -- -D warnings`: 경고 0, 오류 0.
+
+### 인수인계 사항
+- 다음 작업 단위: **Phase 9 (로컬 MCP 서버 — `mdx-mcp` stdio JSON-RPC 서버, `initialize`/`tools/list`/`tools/call`/`resources/list`/`resources/read`, 미실행 시 자동 실행/헤드리스 폴백, 파괴적 커맨드 확인 옵션, 클라이언트 설정 문서)**.
+
+## 2026-12-06 — A4 인쇄 미리보기, PDF 내보내기 및 OS 프린터 출력 구현 (Phase 7)
+
+### 작업 내용
+1. **`mdx-print` 확장 (`7.4`, `7.5`, `7.6`)**:
+   - `scene.rs`: 페이지별 벡터/텍스트/래스터 이미지 그리기 명령(`PrintColor`, `PrintDrawCmd`, `PrintPage`) 정의.
+   - `pdf.rs`: `PdfPrintBackend` (`krilla 0.8`) 구현 — 시스템 한글/고정폭 폰트 탐색 임베드 및 A4 `PageSettings` 기준 PDF 파일/바이트 생성(`export_to_file`).
+   - `printer.rs`: Windows (`PrintDlgW` + GDI `StartDocW`/`StretchDIBits`/`TextOutW` + `winspool`) 및 Linux CUPS (`lpstat`/`lp` 임시 PDF 스풀) 백엔드 구현.
+2. **`mdx-app` 인쇄 브리지 및 UI (`7.2`, `7.3`, `7.7`)**:
+   - `print_bridge.rs`: `build_print_pages` 로 A4 본문 폭 재-레이아웃 → `paginate` 페이지 분할 → `PrintPage` 생성. 어두운 테마 사용 중에도 항상 `Theme::builtin_light()` 및 `DiagramTheme::Light`(흰 바탕/어두운 잉크) 적용.
+   - `show_print_preview_modal`: 페이지 경계·여백·자동 삽입 공백 미리보기, 페이지 이동, PDF 내보내기, 프린터 인쇄 버튼 연결.
+   - `app.rs` / `state.rs`: `markdown.print` (`Ctrl+P`), `markdown.exportPdf` 커맨드 및 파일 메뉴 등록.
+
+### 변경 파일
+- `Cargo.toml`, `Cargo.lock` (`krilla 0.8` 추가)
+- `crates/mdx-print/Cargo.toml`, `crates/mdx-print/src/{lib.rs,scene.rs,pdf.rs,printer.rs}`
+- `crates/mdx-app/src/{main.rs,state.rs,app.rs,print_bridge.rs}`
+- `PLAN.md`, `HISTORY.md`
+
+### 검증
+- `cargo test --workspace`: **73개 통과, 실패 0** (`mdx-print` A4 PDF 생성 테스트 11개 + `mdx-app` 다중 페이지 분할/Mermaid/PDF 내보내기 통합 테스트 `builds_multipage_a4_and_exports_pdf` 포함).
+- `cargo clippy --workspace --all-targets -- -D warnings`: 경고 0, 오류 0.
+- 비고: 물리/가상 프린터 다이얼로그(Windows GDI `PrintDlgW`) 및 Linux CUPS `lp` 실행 경로는 컴파일 검증 완료 (헤드리스 테스트 환경에서는 PDF 생성 경로까지 자동 검증).
+
+### 인수인계 사항
+- 다음 작업 단위: **Phase 8 (Git — VS Code 벤치마킹 기반 소스 제어, Diff, 에디터 여백 변경 줄, 헝크 스테이징, 브랜치/원격/스태시, 병합 충돌 해결, 커밋/파일 기록 및 비교, Blame, init/clone, 버전 체크)**.
+
+## 2026-12-06 — 순수 Rust Mermaid 도표 렌더링 및 캐시 구현 (Phase 6)
+
+### 렌더러 크레이트 평가 (6.1)
+| 후보 | 버전/라이선스 | 지원 도표 | 장점 | 비고 |
+|---|---|---|---|---|
+| **`mermaid-rs-renderer`** (채택) | `0.3.1` / MIT | flowchart, sequence, class, state, er, pie, xychart, quadrant, gantt, timeline, journey, mindmap, gitGraph 등 | 순수 Rust, `default-features = false` 시 불필요한 CLI/중복 의존성 제외 가능, 경량·빠른 SVG 생성, 테마 색상 커스터마이즈 지원 | `resvg 0.50` 과 조합해 화면 래스터/PDF 벡터 공용 사용 |
+| `merman` | `0.12.0` / MIT OR Apache-2.0 | parity 지향 다수 | 기능 범위 넓음 | 41개 피처/대형 의존 트리, 빌드/크기 부담 |
+| `mmdflux` | `2.6.1` / MIT | flowchart 등 중심 | ASCII/SVG 출력 | 지원 도표 범위가 `mermaid-rs-renderer` 대비 좁음 |
+
+→ **`mermaid-rs-renderer` (`default-features = false`) + `resvg 0.50`** 채택.
+
+### 작업 내용
+1. **`mdx-mermaid` (`6.2` ~ `6.5`)**:
+   - `PureRustMermaidRenderer` (`DiagramRenderer` 트레이트 구현): SVG 생성 및 한글 시스템 폰트 폴백 지정, `DiagramTheme::Light` / `Dark` 색상표 적용.
+   - `rasterize_svg`: 공유 `OnceLock<usvg::fontdb::Database>` + `resvg 0.50` 로 슈퍼샘플링 래스터화(최대 변 2400px 제한).
+   - `MermaidCache`: `(원문 해시, 테마, 양자화 폭)` 키 기반 LRU 캐시, `BudgetKind::Mermaid` (32MB) 예산 준수.
+2. **`mdx-app` 문서 모드 연결**:
+   - `markdown_view.rs` 에서 `LayoutItem::Mermaid` 블록을 캐시된 텍스처로 렌더링, 문법 오류/미지원 도표는 원문 코드 블록 + 오류 메시지 표시.
+
+### 변경 파일
+- `Cargo.toml`, `Cargo.lock` (`mermaid-rs-renderer`, `resvg` 추가)
+- `crates/mdx-mermaid/Cargo.toml`, `crates/mdx-mermaid/src/lib.rs`
+- `crates/mdx-app/src/{state.rs,app.rs,markdown_view.rs}`
+- `PLAN.md`, `HISTORY.md`
+
+### 검증
+- `cargo test --workspace`: **71개 통과, 실패 0** (`mdx-mermaid` flowchart/sequence SVG+래스터, 테마, 오류 폴백 테스트 포함).
+- `cargo clippy --workspace --all-targets -- -D warnings`: 경고 0, 오류 0.
+
+### 인수인계 사항
+- `CachedMermaid.svg` 를 보관하고 있으므로 Phase 7 PDF 출력에서도 벡터 또는 고해상도 이미지로 재사용 가능하다.
+- 다음 작업 단위: **Phase 7 (`mdx-print`: A4 본문 폭 배치 변환, 인쇄 미리보기, PDF 내보내기, Windows GDI 인쇄, Linux CUPS `lp`, 인쇄용 흰 바탕 테마)**.
+
+---
+
+## 2026-12-06 — Markdown 문서 모드 및 공용 배치 엔진 구현 (Phase 5)
+
+### 작업 내용
+1. **`mdx_markdown::ast` (`5.2`)**:
+   - `pulldown-cmark 0.13` 으로 CommonMark + GFM(표, 작업 목록, 취소선, 자동 링크, 각주) + YAML/Plus front matter 숨김 + 제한된 안전 HTML(`<br>`, `<img>`, `<details>/<summary>`, `<sub>/<sup>`, `<kbd>`) 파싱.
+2. **`mdx_markdown::layout` (`5.3`, `5.4`)**:
+   - 화면/A4 인쇄 공용 문서 배치 엔진(`layout_markdown`): 한글 음절/영문 단어 단위 줄 나눔(`wrap_runs`), 제목 앵커 슬러그, 목록/인용/표/수평선/각주, 코드 블록 문법 강조(`mdx-syntax`), `to_block_metrics()` 변환.
+   - `ImageCache`: 로컬 이미지를 표시 폭 이하로 축소 디코딩하고 `BudgetKind::DocumentRender`(64MB) LRU 예산 내에서 캐싱. 원격 이미지(`http`/`https`)는 D-16 에 따라 기본 차단.
+3. **`mdx-app` 문서 모드 UI (`5.1`, `5.5` ~ `5.8`)**:
+   - 우측 상단 「문서 / 텍스트」 탭 UI(md 파일은 문서 모드로 시작), `PieceTable::generation()` 기반 즉시 재파싱·재배치.
+   - 편집 불가(읽기 전용) + `Label::selectable(true)` 로 텍스트 선택/복사, 밝은/어두운 테마 색상 연동.
+   - 외부 링크(`http`/`https`/`mailto` → 시스템 브라우저), 상대 경로 `.md` 링크(에디터 탭 열기), `#앵커` 스크롤 이동 구현.
+
+### 변경 파일
+- `Cargo.toml`, `Cargo.lock` (`pulldown-cmark`, `image` 추가)
+- `crates/mdx-markdown/Cargo.toml`, `crates/mdx-markdown/src/{lib.rs,ast.rs,layout.rs}`
+- `crates/mdx-core/src/buffer.rs` (`generation()` 추가)
+- `crates/mdx-app/Cargo.toml`, `crates/mdx-app/src/{main.rs,platform.rs,document.rs,state.rs,app.rs,markdown_view.rs}`
+- `PLAN.md`, `HISTORY.md`
+
+### 검증
+- `cargo test --workspace`: **69개 통과, 실패 0** (`mdx-markdown` 파싱/한글 줄바꿈/이미지 축소 예산 테스트 포함).
+- `cargo clippy --workspace --all-targets -- -D warnings`: 경고 0, 오류 0.
+
+### 인수인계 사항
+- 다음 작업 단위: **Phase 6 (`mdx-mermaid`: 순수 Rust Mermaid 렌더러 후보 평가 → SVG 생성 + `resvg` 래스터화 + `BudgetKind::Mermaid` 캐시 + 오류 폴백 + 테마 색상)**.
+
+---
+
+## 2026-12-06 — syntect 문법 강조, 추가 언어 정의 및 지연 로딩 완료 (Phase 4)
+
+### 작업 내용
+1. **`mdx-syntax` (`4.1`, `4.3`, `4.4`, `4.6`)**:
+   - `syntect 5.3` (`default-fancy`, 순수 Rust `fancy-regex`) 연결 및 `map_scope_stack` (VS Code 테마 기준 17종 `TokenKind` 매핑).
+   - `SyntaxEngine`: 언어별 지연 로딩(사용하지 않는 문법은 컴파일하지 않음) + 확장 기능의 `.sublime-syntax` 동적 등록(`register_custom_syntax`) 지원.
+   - `DocumentHighlighter`: `CHECKPOINT_INTERVAL_LINES`(256줄) 체크포인트, 편집 시 `invalidate_from` 으로 이후 줄만 재계산, `BudgetKind::Highlight`(32MB) LRU 캐시, `HIGHLIGHT_FULL_FILE_LIMIT_BYTES`(8MB) / `MAX_HIGHLIGHT_LINE_BYTES`(20,000B) 제한 준수.
+2. **추가 문법 정의 (`4.2`)**:
+   - `assets/syntaxes/` 에 MIT 라이선스로 자체 작성한 `.sublime-syntax` 6종(TypeScript, TOML, Kotlin, Dockerfile, PowerShell, INI/Properties) 내장.
+3. **`mdx-app` 연결 (`4.5`)**:
+   - `DocumentTab::highlighter` 와 `editor_widget` 의 `LayoutJob` 스팬 렌더링 연결, 상태 표시줄 언어 클릭 시 `VIEW_SET_LANGUAGE` 로 즉시 문법 전환.
+
+### 변경 파일
+- `Cargo.toml`, `Cargo.lock` (`syntect` 추가)
+- `assets/syntaxes/{typescript,toml,kotlin,dockerfile,powershell,ini}.sublime-syntax`
+- `crates/mdx-syntax/Cargo.toml`, `crates/mdx-syntax/src/lib.rs`
+- `crates/mdx-app/src/{document.rs,state.rs,editor_widget.rs,app.rs}`
+- `PLAN.md`, `HISTORY.md`
+
+### 검증
+- `cargo test --workspace`: **66개 통과, 실패 0** (`mdx-syntax` 지연 로딩·추가 문법 6종·체크포인트 무효화 테스트 포함).
+- `cargo clippy --workspace --all-targets -- -D warnings`: 경고 0, 오류 0.
+
+### 인수인계 사항
+- 다음 작업 단위: **Phase 5 (`mdx-markdown`: `pulldown-cmark` 파싱, 문서 배치 모델, 한글 줄 나눔/표/목록/인용/코드블록/작업목록/각주, 로컬 이미지, 링크 이동, 선택/복사, 문서/텍스트 탭 전환)**.
+
+---
+
+## 2026-12-06 — 대용량 파일 블록 캐시, 스트리밍 변환·저장·검색 및 1GB 회귀 검증 (Phase 3)
+
+### 작업 내용
+1. **`mdx_core::large_file` (`3.1` ~ `3.5`)**:
+   - `BlockCachedSource`: 위치 지정 읽기(`seek_read` / `read_at`) + 256KB LRU 블록 캐시(`BudgetKind::LargeFileBlocks` 32MB 예산 준수) + 외부 파일 수정 감지(`validate_unchanged` → `SourceChanged`).
+   - 백그라운드 스레드 `SparseLineBuilder` 로 희소 줄 인덱스(256줄 간격)를 비동기 구축, 완료 전 상태 표시줄 `"줄 수 계산 중…"` 표시 후 자동 갱신(`sync_background_index`).
+   - `stream_decode_to_temp_utf8`: 비 UTF-8 대용량 파일을 열 때 임시 UTF-8 파일로 스트리밍 변환(`Drop` 시 정리).
+   - `stream_save_piece_table`: 피스 테이블을 스트리밍으로 대상 캐릭터셋 인코딩 → 임시 파일 → 원자적 교체(Windows 잠금 재시도 포함).
+   - `stream_find_in_buffer`: 8KB 겹침 창(overlap)으로 256KB 단위 대용량 파일 스트리밍 검색.
+2. **긴 줄 가로 가상화 (`3.6`)**:
+   - `PieceTable::read_line_window` 및 `editor_widget.rs` 의 8KB 가로 창 가상화로 수 MB 한 줄 파일에서도 화면에 보이는 창만 디코딩/레이아웃.
+3. **1GB 메모리 회귀 측정 도구 (`3.7`)**:
+   - `mdx --bench-large [MB]` 추가 (임시 1024MB 한글+영문 파일 생성 → 열기 → 1,342만 줄 인덱싱 → 스크롤 → 편집 → 스트리밍 찾기 → 스트리밍 저장).
+
+### 메모리 회귀 실측 (`mdx --bench-large 1024`, Windows x64)
+- `open`: Private 2.05 MB / WorkingSet 8.17 MB
+- `indexed` (13,421,774줄): Private 3.05 MB / WorkingSet 9.19 MB
+- `scroll`: Private 4.59 MB / WorkingSet 10.79 MB
+- `edit_and_find`: Private 35.46 MB / WorkingSet 41.93 MB
+- `stream_save`: Private 35.46 MB / WorkingSet 41.99 MB
+- 전체 소요 6.99초, **최대 Private 35.46 MB / WorkingSet 41.99 MB** (glow GUI 기본 106 MB 와 합산해도 ~142 MB 로 512 MB 상한 대비 여유).
+
+### 변경 파일
+- `crates/mdx-core/src/{lib.rs,buffer.rs,large_file.rs}`
+- `crates/mdx-app/src/{document.rs,state.rs,app.rs,editor_widget.rs,main.rs}`
+- `PLAN.md`, `HISTORY.md`
+
+### 검증
+- `cargo test --workspace`: **63개 통과, 실패 0** (`large_file` LRU/인덱싱/EUC-KR 스트리밍 테스트 2건 포함).
+- `cargo clippy --workspace --all-targets -- -D warnings`: 경고 0, 오류 0.
+- `cargo run -p mdx-app -- --bench-large 1024`: 512MB 이하 통과.
+
+### 인수인계 사항
+- 다음 작업 단위: **Phase 4 (`mdx-syntax`: `syntect` 연결, 추가 문법 정의, 체크포인트 기반 증분 강조, 캐시 예산, 언어 수동 지정, 지연 로딩)**.
+
+---
+
+## 2026-12-06 — 기본 텍스트 편집기 GUI 및 캐릭터셋·줄바꿈 지원 완료 (Phase 1 & Phase 2)
+
+### 작업 내용
+1. **가상화 편집기 위젯 & 한글 IME (`editor_widget.rs`)**:
+   - `ScrollArea::vertical().show_viewport` 로 화면에 보이는 줄만 `PieceTable::read_line` 으로 읽어 렌더링하고, 좌측 줄 번호 영역(`gutter`)은 가로 스크롤에 고정.
+   - 마우스 클릭/드래그/더블클릭(단어)/트리플클릭(줄), 키보드 이동/선택, `Tab`/`Shift+Tab` 들여쓰기, 복사/잘라내기/붙여넣기, 검색 일치 강조.
+   - `egui::ImeEvent::Preedit`/`Commit` 및 `IMEOutput::cursor_rect` 로 한글 조합 밑줄과 후보 창 위치 지정 구현.
+2. **문서/앱 상태·커맨드·UI (`document.rs`, `state.rs`, `app.rs`, `fonts.rs`)**:
+   - 새 파일/열기/원자적 저장(임시 파일 쓰기 + 동기화 + 교체), 다중 탭 및 미저장 경고 모달, 단축키(부록 A, `Ctrl+K O` 코드 포함), 커맨드 팔레트(`Ctrl+Shift+P`), 찾기/바꾸기/줄로 이동, 지연 로딩 파일 트리 사이드바, 폴더 내 전체 검색 사이드바, 공백 정리 도구 4종.
+   - 밝은/어두운 테마 전환 및 OS 테마 연동, 폰트 로딩(`Consolas` + 사용자/번들 폰트 + `SystemFontProvider`), 다국어 리소스(`ko`/`en`), 설정 창 + 휴대용 모드(`mdx.portable`), `notify` 외부 파일 변경 감지 배너, 단일 인스턴스 IPC(`app.openPaths`).
+3. **Phase 2 캐릭터셋 및 줄바꿈 UI**:
+   - 상태 표시줄 캐릭터셋 클릭/메뉴를 통한 「다른 캐릭터셋으로 다시 열기」(수정 중 경고 배너) 및 「캐릭터셋 지정 저장」(표현 불가 문자 줄/열 안내 후 `'?'` 치환 또는 취소 선택).
+   - U+FFFD 디코딩 손실 알림 배너, `GetUserDefaultLocaleName` / `LC_ALL`/`LANG` 기반 `region_hint`, 상태 표시줄 클릭/커맨드 줄바꿈 변환(LF ↔ CRLF).
+
+### 변경 파일
+- `crates/mdx-app/Cargo.toml`, `crates/mdx-app/src/{main.rs,platform.rs,fonts.rs,document.rs,editor_widget.rs,state.rs,app.rs}`
+- `crates/mdx-markdown/src/lib.rs`, `crates/mdx-core/src/{encoding.rs,lines.rs,ipc.rs}`
+- `PLAN.md`, `HISTORY.md`
+
+### 검증
+- `cargo test --workspace`: **61개 통과, 실패 0** (`mdx-app` 커맨드 통합 테스트 포함).
+- `cargo clippy --workspace --all-targets -- -D warnings`: 경고 0, 오류 0.
+- `cargo run -p mdx-app -- --info AGENTS.md`: 정상 출력 확인.
+- `cargo run -p mdx-app -- --measure-mem 1.0`: `renderer=glow private_mb=106.14 working_set_mb=101.90`.
+
+### 인수인계 사항
+- `EditorDrawOptions::highlight_line` 과 `gutter_mark` 콜백이 준비되어 있으므로 Phase 4(syntect) 와 Phase 8(Git 변경 표시)에서 위젯을 수정하지 않고 바로 연결 가능하다.
+- 다음 작업 단위: **Phase 3 (대용량 파일: 블록 캐시 `BlockCachedSource`, 희소 줄 인덱스 백그라운드 계산, 비 UTF-8 임시 변환, 스트리밍 저장/찾기, 긴 줄 가로 가상화, 1GB 메모리 회귀 측정)**.
+
+---
+
+## 2026-12-06 — 다국어 리소스, 설정/휴대용 모드, 검색, 로컬 IPC 코어 구현
+
+### 작업 내용
+1. `mdx_core::i18n`: `UiLanguage`(한국어/영어), `I18nCatalog`(내장 `assets/i18n/{ko,en}.toml` 파싱, 누락 키 폴백, 자리 표시자 포맷) 구현.
+2. `mdx_core::config`: `AppConfig`(TOML 원자적 저장/불러오기), `AppPaths`(`mdx.portable` 감지 시 휴대용 모드 `mdx-data/`, 일반 모드 `%APPDATA%\MDX` / `~/.config/mdx`) 구현.
+3. `mdx_core::search`: `SearchOptions`(대소문자 구분, 단어 단위, 정규식), `find_all_in_str`, `replace_all_in_str`, `search_folder`(이진 파일 및 `.git`/`target`/`node_modules` 제외) 구현.
+4. `mdx_core::ipc`: Windows 명명 파이프(`CreateNamedPipeW` + `PIPE_REJECT_REMOTE_CLIENTS`) 및 Unix 도메인 소켓(`0600`) 기반 JSON-line IPC 서버/클라이언트 구현 (1.16 단일 인스턴스 및 Phase 9 MCP 공용).
+5. `mdx_core::command::ids`: 공백 정리(`trimLineEnds`, `trimDocument`, `trimTrailingWhitespace`, `normalizeWhitespace`), 폴더 검색(`findInFiles`), 줄바꿈 변환, 사이드바/설정 커맨드 ID 추가.
+
+### 변경 파일
+- `Cargo.toml`, `Cargo.lock` (`regex`, `rfd`, `notify` 추가)
+- `crates/mdx-core/Cargo.toml`, `crates/mdx-app/Cargo.toml`
+- `crates/mdx-core/src/{lib.rs,command.rs,theme.rs,i18n.rs,config.rs,search.rs,ipc.rs}`
+- `HISTORY.md`
+
+### 검증
+- `cargo test -p mdx-core`: **36개 통과, 실패 0** (IPC 명명 파이프 왕복, 폴더 검색, 정규식 검색/치환, 휴대용 모드 설정, i18n 키 일치 검증 포함).
+
+### 인수인계 사항
+- 다음 작업 단위: `mdx-app` 에 커스텀 가상화 편집기 위젯, 한글 IME 조합/후보창 위치, 줄 번호, 상태 표시줄, 파일 열기/원자적 저장, 탭, 단축키/팔레트, 찾기/바꾸기, 테마, 파일 감시, 파일 트리 사이드바 연결 (Phase 1 완료).
+
+---
+
+## 2026-12-06 — GUI 프로토타입(glow/wgpu), 한글 IME 및 메모리 실측 (Phase 1.1)
+
+### 작업 내용
+1. `mdx-app`: `eframe 0.38` (`glow` + `wgpu` + `system_fonts`) 기반 GUI 창 프로토타입 구현.
+   - 기본 렌더러로 `glow`(OpenGL)를 시도하고, 초기화 실패 시 `wgpu`(DX12/Vulkan)로 자동 전환(`--renderer glow|wgpu` 지정 가능).
+   - 릴리스 빌드에서 `windows_subsystem = "windows"` 를 적용하고 `--info`/`--git-status`/`--measure-mem` 등 콘솔 명령 시 `AttachConsole(ATTACH_PARENT_PROCESS)` 로 부모 콘솔에 연결(`platform.rs`).
+   - `egui::ImeEvent::Preedit` / `Commit` 이벤트 추적 및 `egui_system_font_provider` 를 통한 시스템 한글 폰트 폴백 확인.
+   - `K32GetProcessMemoryInfo` (Windows `private_usage` / `working_set_size`) 및 `/proc/self/smaps_rollup` + `/proc/self/status` (Linux PSS / VmRSS) 기반 `--measure-mem` 실측 기능 추가.
+2. `assets/i18n/ko.toml`, `assets/i18n/en.toml` UI 문자열 리소스 파일 초안 생성.
+
+### 메모리 실측 결과 (Windows x64, debug 빌드, `--measure-mem 1.5`)
+- **glow (OpenGL)**: `private_mb = 105.81 MB`, `working_set_mb = 120.99 MB` → 512MB 상한 및 128MB 기본 예산 이내로 적합.
+- **wgpu (DX12/Vulkan)**: `private_mb = 423.34 MB`, `working_set_mb = 244.35 MB` → 디버그 빌드 기준 메모리 점유가 커서 기본값으로는 부적합하며, OpenGL 미지원 환경용 폴백으로만 유지하는 D-01 결정을 검증함. (릴리스 빌드는 Phase 3.7 에서 재측정 예정)
+
+### 변경 파일
+- `crates/mdx-app/src/main.rs`, `crates/mdx-app/src/platform.rs`
+- `assets/i18n/ko.toml`, `assets/i18n/en.toml`
+- `PLAN.md`, `HISTORY.md`
+
+### 검증
+- `cargo run -p mdx-app -- --renderer glow --measure-mem 1.5` 정상 실행 및 종료 확인 (`glow`: 105.81 MB / 120.99 MB).
+- `cargo run -p mdx-app -- --renderer wgpu --measure-mem 1.5` 정상 실행 및 종료 확인 (`wgpu`: 423.34 MB / 244.35 MB).
+
+### 인수인계 사항
+- **D-01 검증 완료**: `glow` 를 기본 렌더러로 유지한다.
+- 다음 작업 단위: Phase 1 핵심 기반(`mdx-core` i18n/config/search + 커스텀 가상화 편집기 위젯 1.3~1.19) 구현.
+
+---
+
+## 2026-12-06 — 피스 테이블 버퍼 및 공백 정리 도구 구현 (Phase 1.2)
+
+### 작업 내용
+1. `mdx_core::buffer`: `TextSource` 추상화, `SparseLineIndex`/`SparseLineBuilder`(256줄 간격 체크포인트, `\r`/`\n`/`\r\n` 경계 처리), `InMemorySource`, `PieceTable`(`TextBuffer` 구현, 연속 타자 합치기, `BudgetKind::Undo` 기반 실행 취소/다시 실행 스택, 스트리밍 `write_to`) 구현 및 단위 테스트 4종 추가.
+2. `mdx_core::text_ops`: 양 끝 공백 제거(`trim_line_ends`, `trim_document_ends`, `trim_trailing_whitespace`) 및 비정상 공백 문자 치환(`normalize_abnormal_whitespace`) 구현 및 단위 테스트 2종 추가.
+3. 루트 `Cargo.toml` 에 `eframe 0.38` (`glow` + `wgpu` + `system_fonts`) / `egui 0.38` 추가 및 `rust-version = "1.95"`, `license = "MIT"` 반영 (`cargo check -p mdx-app` 통과).
+
+### 변경 파일
+- `Cargo.toml`, `Cargo.lock`
+- `crates/mdx-app/Cargo.toml`
+- `crates/mdx-core/src/buffer.rs`, `crates/mdx-core/src/text_ops.rs`, `crates/mdx-core/src/lib.rs`
+- `PLAN.md`, `HISTORY.md`
+
+### 검증
+- `cargo test -p mdx-core`: **30개 통과, 실패 0** (기존 24개 + 신규 6개).
+- `cargo check -p mdx-app`: 경고 0, 정상 통과.
+
+### 인수인계 사항
+- `PieceTable` 은 `TextSource` 트레이트를 통해 Phase 3 `BlockCachedSource` 를 그대로 꽂을 수 있다.
+- 다음 작업 단위: **Phase 1.1** (GUI 빈 창 + 한글 IME 검증 + 메모리 실측).
+
+---
+
+## 2026-12-06 — 결정 사항 D-01 ~ D-16 확정 및 추가 요구사항 반영 (Phase 0.10)
+
+### 확정된 결정 (D-01 ~ D-16 + 기본값)
+- **D-01 (GUI/렌더러)**: `egui/eframe` 채택, `glow`(OpenGL) 기본 + `wgpu`(DX12/Vulkan) 대체 지원.
+- **D-02 (Markdown 렌더링)**: (A) 네이티브 렌더링(`pulldown-cmark` + 자체 배치 엔진, 화면/A4 인쇄 공용).
+- **D-03 (Mermaid)**: (A) 순수 Rust Mermaid 렌더러 크레이트 평가 후 채택 + `resvg` 래스터화 / SVG 벡터 출력.
+- **D-04 (인쇄)**: (A) 공통 A4 페이지 분할 → PDF 내보내기 + Windows GDI / Linux CUPS(`lp`).
+- **D-05 (텍스트 버퍼/대용량)**: (A) 피스 테이블 + 2종 원본 저장소(`InMemory` ≤ 32MB, `BlockCached` > 32MB, 희소 줄 인덱스, 비 UTF-8 임시 UTF-8 스트리밍 변환).
+- **D-06 (메모리 512MB 기준/강제)**: 측정 = Windows 개인 작업 집합 / Linux PSS, 강제 = (A) 내부 예산 관리(`BudgetTracker`) + 회귀 측정.
+- **D-07 (문법 강조)**: (A) `syntect` (`fancy-regex`, 순수 Rust) + 추가 `.sublime-syntax` 정의(라이선스 확인).
+- **D-08 (Git 연동)**: (A) 시스템 `git` CLI 호출, 사용자 credential helper 위임, `GIT_TERMINAL_PROMPT=0`, 로그인 UI 미지원.
+- **D-09 (로컬 MCP)**: 에디터 로컬 IPC(Windows 명명 파이프 / Linux Unix 소켓) + `mdx-mcp` stdio 중계.
+- **D-10 (써드파티 확장)**: (A) 선언형(`extension.toml`) + 코드형 WASM(`wasmi`).
+- **D-11 (Linux ARM64 배포판 의미)**: (A) Linux ARM64 → Windows ARM64 교차 빌드(`cargo-xwin`).
+- **D-12 (폰트)**: 시스템 한글/고정폭 폰트 우선 탐색 + OFL 한글 고정폭 폰트 대체 체인.
+- **D-13 (UI 언어)**: 한국어 기본 + 영어, TOML 키-값 리소스 분리.
+- **D-14 (라이선스)**: `MIT` (`LICENSE` 추가, `Cargo.toml` 기입, 제3자 고지 정리).
+- **D-15 (제품/실행 파일 이름)**: 프로젝트 `MDX`, 실행 파일 `mdx` / `mdx-mcp`, `.mdx` 확장자 미연결.
+- **D-16 (Markdown 범위)**: CommonMark + GFM + YAML front matter 숨김 + 제한된 안전 HTML, 원격 이미지 기본 차단.
+
+### 작업 내용
+1. `AGENTS.md` 의 추가 요구사항(git 기록 및 버전 비교, 양 끝 공백 제거, 비정상 공백 치환, 폴더 전체 검색)을 `PLAN.md` 에 반영(`1.18`, `1.19`, `8.13`, 목표 요약 13/14).
+2. `PLAN.md` 의 `0.10` 완료 체크 및 각 Phase 의 `⏸` 해제.
+
+### 변경 파일
+- `AGENTS.md` (작업 단위 규칙 문구 갱신 포함)
+- `PLAN.md`
+- `HISTORY.md`
+
+### 검증
+- `cargo test --workspace` 기존 48개 테스트 통과 확인.
+
+### 인수인계 사항
+- 다음 작업 단위: **Phase 1.1** (`eframe` glow/wgpu 프로토타입, 한글 IME 입력 확인, 프로세스 메모리 실측).
+
+---
+
+## 2026-12-06 — 프로젝트 계획 수립 및 기본 구조 구축 (Phase 0)
+
+### 작업 내용
+1. **요구사항 분석 및 계획 문서**
+   - `PLAN.md`: 요구사항↔단계 매핑, 아키텍처(설계 원칙·크레이트 구성·디렉터리·메모리 예산표·기술 스택),
+     Phase 0~11 체크리스트, VS Code git 벤치마킹 매핑표, 위험 요소, 기본 단축키
+   - `HISTORY.md`: 작성 규칙(새 내용은 항상 앞쪽), 결정 필요 사항 D-01~D-16 + 추천안
+2. **Cargo 워크스페이스** (edition 2024, MSRV 1.85, resolver 3)
+   - 빌드 프로필: `release`(thin LTO, strip), `dist`(fat LTO, 배포 스크립트용), 개발 빌드 시 의존성 opt-level 2
+   - `.cargo/config.toml`: Windows MSVC 정적 CRT (VC++ 재배포 패키지 없이 실행)
+   - GUI·렌더링 계열 의존성은 결정 전이므로 **넣지 않았다**. 외부 의존성: encoding_rs, chardetng, serde(+json), toml, thiserror, memchr
+3. **크레이트 10개** (모든 상수/함수/트레이트/주요 반복문에 한국어 주석)
+   - `mdx-core`
+     - `encoding`: `Charset`(UTF-8/BOM, UTF-16 LE/BE ±BOM, 레거시), 탐지(BOM → BOM 없는 UTF-16 휴리스틱 → UTF-8 유효성 → chardetng, 표본 64KB),
+       디코딩(BOM 제거, 오류 여부), 인코딩(표현 불가 문자 위치를 오류로 보고 / '?' 치환 버전 별도), 선택 가능 캐릭터셋 목록, 라벨 해석(cp949 등)
+     - `lines`: 줄바꿈 종류 탐지, 블록 단위 스트리밍 줄 수 계산(CR/LF/CRLF, 블록 경계에 걸친 CRLF, UTF-16 홀수 바이트 경계 처리)
+     - `language`: 약 50개 언어 표(VS Code 언어 ID 기준), 파일명 → 확장자 → 셔뱅 순 탐지
+     - `file_info`: 상태 표시줄 정보, 고정 메모리(64KB + 1MB)로 파일 검사
+     - `command`: 커맨드 레지스트리(메타데이터·JSON 인자 스키마·부작용 종류·MCP 노출 여부·기본 단축키), 내장 커맨드 ID 목록(`command::ids`)
+     - `buffer`: `TextBuffer` 트레이트, `Position`/`Selection` (구현체는 Phase 1)
+     - `theme`: 테마 모델(TOML), `TokenKind` 17종, 내장 light/dark 테마(`assets/themes`)
+     - `memory`: 512MB 상한, 대용량 임계값 등 상수, 예산표, 스레드 안전 `BudgetTracker`
+   - `mdx-syntax`: `LineHighlighter` 트레이트(줄 단위 + 상태 체크포인트 설계), `PlainHighlighter`
+   - `mdx-markdown`: `ViewMode`(문서/텍스트), md 파일은 문서 모드로 시작
+   - `mdx-mermaid`: `DiagramRenderer` 트레이트, 도표 종류 판별(`detect_kind`)
+   - `mdx-print`: A4 `PageSetup`(pt 단위), **페이지 분할 알고리즘**(경계에 걸린 블록은 다음 페이지로 넘기고 공백 유지,
+     큰 이미지 축소, 줄 경계 분할, 고아/과부 줄 방지, 제목 붙여 두기, 페이지 맨 위 간격 생략), `PrintBackend` 트레이트
+   - `mdx-git`: `GitCli`(PATH 탐색, Windows 콘솔 창 숨김, `GIT_TERMINAL_PROMPT=0`, `GIT_OPTIONAL_LOCKS=0`,
+     `core.quotepath=false`), VS Code `GitStatusParser`/상태 분류 이식
+   - `mdx-mcp`: 커맨드 → MCP 도구 정의(JSON, annotations 포함), 도구 이름 정규화, `mdx-mcp` 실행 파일(스텁)
+   - `mdx-ext-api`: `extension.toml` 매니페스트 형식·검증(API 버전, ID 형식, 커맨드 ID 접두사 강제)
+   - `mdx-ext-host`: 확장 폴더 탐색(오류 수집, ID 중복 처리)
+   - `mdx-app`: 실행 파일 `mdx` — GUI 없음. 개발용 `--info <파일>`, `--git-status [폴더]`, `--version`, `--help`
+4. **배포 스크립트**
+   - `scripts/dist.bat [x64|arm64]`: 호스트 아키텍처 검사(x64 는 x64 PC 에서만, arm64 는 x64/ARM64 PC), rustup 타깃 설치,
+     `--profile dist` 빌드, `cargo pkgid` 로 버전 추출, `dist\mdx-<버전>-windows-<arch>.zip` 생성(bsdtar, 없으면 PowerShell)
+   - `scripts/dist.sh [linux-x64|windows-arm64]`: Linux x86-64 → `linux-x86_64.tar.gz`, Linux ARM64 → cargo-xwin 으로
+     `windows-arm64.zip` 교차 빌드 (D-11 미결)
+   - 배포판 구성: `mdx(.exe)`, `mdx-mcp(.exe)`, README.md, LICENSE(있으면), THIRD_PARTY_NOTICES.md, `extensions/`
+5. 기타: `.gitignore`, `.gitattributes`(sh=LF, bat=CRLF), `README.md`, `THIRD_PARTY_NOTICES.md`(VS Code MIT 고지),
+   예제 확장 `extensions/example-hello/extension.toml`
+
+### 조사 내용 (근거)
+- VS Code `extensions/git/src/` 파일 목록을 GitHub API 로 확인 → PLAN.md §4 매핑표 작성.
+  `git.ts` 의 `GitStatusParser`, `repository.ts` 의 상태 분류 switch, `api/git.d.ts` 의 `Status` 를 직접 읽고 이식.
+  VS Code 는 상태 조회에 `git status -z -uall`, 로그에 `-c i18n.logOutputEncoding=UTF-8` 를 사용.
+- 순수 Rust Mermaid 렌더러 후보 검색: merman, mermaid-rs-renderer, ariel-rs, mmdflux, rusty-mermaid, mermaid-rs (D-03)
+- encoding_rs 는 UTF-16 인코더를 제공하지 않고(출력 인코딩이 UTF-8 로 바뀜), `encode()` 는 표현 불가 문자를 `&#NNNN;` 으로
+  바꾸므로 편집기에 부적합 → `encode_from_utf8_to_vec_without_replacement` 로 직접 처리.
+- chardetng 1.0 API: `EncodingDetector::new(Iso2022JpDetection)`, `guess(tld, Utf8Detection)`.
+
+### 검증
+- `cargo test --workspace`: **48개 통과, 실패 0** (Windows x64, rustc 1.99.1)
+- `cargo clippy --workspace --all-targets`: 경고 0 (deprecated `fetch_update` 는 MSRV 호환 CAS 루프로 교체)
+- `mdx --info AGENTS.md ...` / `mdx --git-status .` 실행 확인 (한글 출력, CRLF/LF 판정, 그룹 분류 정상)
+- `scripts\dist.bat` (인자 생략 → x64) 실행 → `dist\mdx-0.1.0-windows-x86_64.zip` 생성
+  (mdx.exe, mdx-mcp.exe, README.md, THIRD_PARTY_NOTICES.md, extensions/), 코드 페이지 949 → 실행 후 949 로 복구 확인
+- **미검증**: `scripts\dist.bat arm64`(ARM64 빌드 도구 필요), `scripts/dist.sh`(문법 검사 `bash -n` 만 통과, Linux 실기 미실행)
+
+### 인수인계 사항
+- **다음 작업 순서**: 사용자에게 🔴 결정(D-01, D-05, D-06, D-12, D-13) 확인 → Phase 1.1 GUI 프로토타입(한글 IME·메모리 실측).
+- GUI 연결 시 `mdx-app` 릴리스 빌드에 `windows_subsystem = "windows"` 지정 필요.
+  `--info` 같은 콘솔 출력 명령은 부모 콘솔에 붙는(AttachConsole) 방식으로 유지할 것.
+- `dist.bat` 는 **CRLF + UTF-8** 이어야 한다. 1~5행(코드 페이지 변경 전)에는 ASCII 만 사용. `chcp 65001` 후 끝에서 원래 코드 페이지로 복구.
+- `dist.sh` 를 커밋할 때 실행 권한 부여: `git add --chmod=+x scripts/dist.sh` (Windows 는 filemode=false)
+- 내장 테마는 `include_str!("../../../assets/themes/*.toml")` 로 바이너리에 포함됨 — 경로 이동 시 함께 수정.
+- 예제 확장 매니페스트는 mdx-ext-api / mdx-ext-host 테스트가 읽으므로 형식 변경 시 함께 수정.
+- 언어 탐지에서 `.m` 은 Objective-C 로 처리(MATLAB 과 충돌), `.mdx` 는 연결하지 않음(D-15).
+- 캐릭터셋 탐지의 `region_hint` 는 아직 CLI 에서 None — Phase 2.6 에서 OS 로캘 연동.
+- `git status` 의 이름 변경 항목: `path` = 원래 경로, `rename` = 새 경로 (VS Code 와 동일한 필드 의미, `-z` 출력은 새 경로가 먼저 나옴).

@@ -1,0 +1,73 @@
+# MDX 워크스페이스 루트
+#
+# 크레이트 구성과 의존 방향은 PLAN.md 의 "아키텍처" 절을 참고한다.
+# 공통 의존성 버전은 [workspace.dependencies] 에서만 관리하고,
+# 각 크레이트에서는 `xxx.workspace = true` 로 참조한다.
+
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+default-members = ["crates/mdx-launcher", "crates/mdx-app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+# ── 내부 크레이트 ──────────────────────────────────────────────
+mdx-core = { path = "crates/mdx-core" }
+mdx-syntax = { path = "crates/mdx-syntax" }
+mdx-markdown = { path = "crates/mdx-markdown" }
+mdx-mermaid = { path = "crates/mdx-mermaid" }
+mdx-print = { path = "crates/mdx-print" }
+mdx-git = { path = "crates/mdx-git" }
+mdx-mcp = { path = "crates/mdx-mcp" }
+mdx-ext-api = { path = "crates/mdx-ext-api" }
+mdx-ext-host = { path = "crates/mdx-ext-host" }
+
+# ── 외부 크레이트 ──
+eframe = { version = "0.38", features = ["glow", "wgpu", "default_fonts", "system_fonts", "clipboard", "links", "x11", "wayland"] }
+egui = "0.38"
+encoding_rs = "0.8"
+chardetng = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+krilla = "0.8"
+mermaid-rs-renderer = { version = "0.3", default-features = false }
+notify = "8"
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+regex = "1"
+resvg = "0.50"
+rfd = "0.18"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
+thiserror = "2"
+toml = "1"
+memchr = "2"
+wasmi = { version = "2", default-features = false, features = ["stable", "std", "validate", "memory64", "portable-dispatch"] }
+wat = "1"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+
+# 개발 빌드: 의존성은 최적화해서 디버그 실행 속도 확보
+[profile.dev.package."*"]
+opt-level = 2
+
+# 일반 릴리스 빌드
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
+# 배포판 빌드 (scripts/dist.* 에서 사용) — 크기/성능 최적화 최대
+[profile.dist]
+inherits = "release"
+lto = "fat"

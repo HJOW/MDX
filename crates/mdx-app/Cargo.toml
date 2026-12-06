@@ -1,0 +1,33 @@
+[package]
+name = "mdx-app"
+description = "MDX 에디터 주 구현 동적 라이브러리 (egui/eframe GUI, mdx_app.dll / libmdx_app.so)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "mdx_app"
+path = "src/lib.rs"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+eframe.workspace = true
+egui.workspace = true
+image.workspace = true
+notify.workspace = true
+rfd.workspace = true
+serde_json.workspace = true
+mdx-core.workspace = true
+mdx-syntax.workspace = true
+mdx-markdown.workspace = true
+mdx-mermaid.workspace = true
+mdx-print.workspace = true
+mdx-git.workspace = true
+mdx-mcp.workspace = true
+mdx-ext-api.workspace = true
+mdx-ext-host.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,21 @@
+[package]
+name = "mdx-core"
+description = "MDX 핵심 로직: 텍스트 버퍼, 인코딩, 언어 탐지, 파일 정보, 커맨드 레지스트리, 테마 모델 (GUI 비의존)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+encoding_rs.workspace = true
+chardetng.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+memchr.workspace = true
+regex.workspace = true
+
+[lints]
+workspace = true

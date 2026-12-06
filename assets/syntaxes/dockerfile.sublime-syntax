@@ -1,0 +1,34 @@
+%YAML 1.2
+---
+# MDX 자체 작성 문법 정의 (Apache License 2.0)
+name: Dockerfile
+file_extensions: [dockerfile]
+scope: source.dockerfile
+contexts:
+  main:
+    - match: '#.*$'
+      scope: comment.line.number-sign.dockerfile
+    - match: '"'
+      scope: string.quoted.double.dockerfile
+      push: double_string
+    - match: "'"
+      scope: string.quoted.single.dockerfile
+      push: single_string
+    - match: '(?i)^\s*(ADD|ARG|CMD|COPY|ENTRYPOINT|ENV|EXPOSE|FROM|HEALTHCHECK|LABEL|MAINTAINER|ONBUILD|RUN|SHELL|STOPSIGNAL|USER|VOLUME|WORKDIR|AS)\b'
+      scope: keyword.control.dockerfile
+    - match: '\$[A-Za-z_][A-Za-z0-9_]*|\$\{[^}]+\}'
+      scope: variable.other.dockerfile
+  double_string:
+    - match: \\.
+      scope: constant.character.escape.dockerfile
+    - match: '"'
+      scope: string.quoted.double.dockerfile
+      pop: true
+    - match: .
+      scope: string.quoted.double.dockerfile
+  single_string:
+    - match: "'"
+      scope: string.quoted.single.dockerfile
+      pop: true
+    - match: .
+      scope: string.quoted.single.dockerfile

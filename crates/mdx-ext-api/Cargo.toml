@@ -1,0 +1,16 @@
+[package]
+name = "mdx-ext-api"
+description = "MDX 확장 기능 공개 API: 확장 매니페스트(extension.toml) 형식과 기여 지점 정의"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+toml.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

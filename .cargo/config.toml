@@ -1,0 +1,10 @@
+# Cargo 빌드 설정
+#
+# Windows(MSVC) 빌드는 C 런타임을 정적 링크한다.
+# → 저사양/오프라인 PC 에 Visual C++ 재배포 패키지가 없어도 실행되도록 하기 위함.
+
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

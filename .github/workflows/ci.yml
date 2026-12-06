@@ -1,0 +1,96 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows-x64:
+    name: Windows x86-64 (Test, Clippy, Memory & Dist)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Run tests & clippy
+        shell: pwsh
+        run: |
+          cargo test --workspace
+          cargo clippy --workspace --all-targets -- -D warnings
+      - name: Build distribution zip (x64)
+        shell: cmd
+        run: call scripts\dist.bat x64
+      - name: Run 1GB memory regression benchmark (<= 512MB)
+        shell: pwsh
+        run: .\target\x86_64-pc-windows-msvc\dist\mdx.exe --bench-large 1024
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mdx-windows-x86_64
+          path: dist/mdx-*-windows-x86_64.zip
+
+  windows-arm64:
+    name: Windows ARM64 Cross-Build (Dist)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-pc-windows-msvc
+      - name: Build distribution zip (arm64)
+        shell: cmd
+        run: call scripts\dist.bat arm64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mdx-windows-arm64
+          path: dist/mdx-*-windows-arm64.zip
+
+  linux-x64:
+    name: Linux x86-64 (Test, Clippy, Memory & Dist)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux GUI & CUPS development dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libx11-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev libegl1-mesa-dev libfontconfig1-dev cups-client
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Run tests & clippy
+        run: |
+          cargo test --workspace
+          cargo clippy --workspace --all-targets -- -D warnings
+      - name: Build distribution tar.gz (linux-x64)
+        run: bash scripts/dist.sh linux-x64
+      - name: Run 1GB memory regression benchmark (<= 512MB)
+        run: ./target/x86_64-unknown-linux-gnu/dist/mdx --bench-large 1024
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mdx-linux-x86_64
+          path: dist/mdx-*-linux-x86_64.tar.gz
+
+  linux-arm64-to-windows-arm64:
+    name: Linux ARM64 -> Windows ARM64 (cargo-xwin)
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install clang & lld
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld python3
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-pc-windows-msvc
+      - name: Install cargo-xwin
+        run: cargo install --locked cargo-xwin
+      - name: Cross-build Windows ARM64 zip
+        run: bash scripts/dist.sh windows-arm64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mdx-windows-arm64-from-linux
+          path: dist/mdx-*-windows-arm64.zip

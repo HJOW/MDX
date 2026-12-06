@@ -1,0 +1,1638 @@
+//! 애플리케이션 핵심 상태와 커맨드 레지스트리 등록 (GUI/단축키/팔레트/MCP 공용 진입점).
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Duration, Instant};
+
+use mdx_core::buffer::{Position, Selection, TextBuffer};
+use mdx_core::command::{CommandError, CommandKind, CommandMeta, CommandRegistry, ids};
+use mdx_core::config::{AppConfig, AppPaths};
+use mdx_core::encoding::Charset;
+use mdx_core::i18n::{I18nCatalog, UiLanguage};
+use mdx_core::language;
+use mdx_core::large_file::stream_find_in_buffer;
+use mdx_core::lines::LineEnding;
+use mdx_core::memory::{BudgetKind, BudgetTracker};
+use mdx_core::search::{FolderSearchHit, SearchMatch, SearchOptions, find_all_in_str, replace_all_in_str, search_folder};
+use mdx_core::text_ops;
+use mdx_core::theme::{Theme, ThemePreference};
+use mdx_markdown::{ImageCache, ViewMode};
+use mdx_mermaid::{MermaidCache, new_mermaid_budget};
+use mdx_syntax::{SyntaxEngine, new_highlight_budget};
+use serde_json::{Value, json};
+
+use crate::document::DocumentTab;
+use crate::editor_widget::{delete_selection, replace_selection_with, select_all, selected_text};
+use crate::platform;
+
+/// 사이드바 탭 종류
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SidebarTab {
+    /// 파일 탐색기 (1.17)
+    Files,
+    /// 폴더 전체 검색 (1.18)
+    Search,
+    /// Git 소스 제어 (Phase 8)
+    Git,
+    /// 확장 기능 관리 (Phase 10)
+    Extensions,
+}
+
+/// 지연 로딩 파일 트리 노드 (1.17)
+#[derive(Clone, Debug)]
+pub struct FileTreeNode {
+    /// 파일/폴더 전체 경로
+    pub path: PathBuf,
+    /// 표시 이름
+    pub name: String,
+    /// 디렉터리 여부
+    pub is_dir: bool,
+    /// 펼침 여부
+    pub expanded: bool,
+    /// 하위 항목을 한 번이라도 읽었는지 (지연 로딩)
+    pub loaded: bool,
+    /// 하위 항목 목록
+    pub children: Vec<FileTreeNode>,
+}
+
+impl FileTreeNode {
+    /// 폴더 루트 노드를 만든다.
+    pub fn new_dir(path: PathBuf) -> Self {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(str::to_string)
+            .unwrap_or_else(|| path.display().to_string());
+        FileTreeNode {
+            path,
+            name,
+            is_dir: true,
+            expanded: false,
+            loaded: false,
+            children: Vec::new(),
+        }
+    }
+
+    /// 아직 로드하지 않았다면 디렉터리 직계 자식만 읽는다.
+    pub fn ensure_loaded(&mut self) {
+        if !self.is_dir || self.loaded {
+            return;
+        }
+        self.loaded = true;
+        let Ok(entries) = std::fs::read_dir(&self.path) else { return };
+        let mut dirs = Vec::new();
+        let mut files = Vec::new();
+        // 폴더 우선, 이름 순 정렬
+        for entry in entries.flatten() {
+            let p = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name == ".git" || name == "target" || name == "node_modules" {
+                continue;
+            }
+            let is_dir = p.is_dir();
+            let node = FileTreeNode {
+                path: p,
+                name,
+                is_dir,
+                expanded: false,
+                loaded: false,
+                children: Vec::new(),
+            };
+            if is_dir {
+                dirs.push(node);
+            } else {
+                files.push(node);
+            }
+        }
+        dirs.sort_by_key(|a| a.name.to_lowercase());
+        files.sort_by_key(|a| a.name.to_lowercase());
+        dirs.extend(files);
+        self.children = dirs;
+    }
+}
+
+/// UI 대화상자 요청 (커맨드가 UI 다이얼로그를 열어야 할 때 사용)
+#[derive(Clone, Debug)]
+pub enum PendingModal {
+    /// 저장 확인 후 탭 닫기 (탭 ID)
+    CloseTab(u64),
+    /// 저장 확인 후 앱 종료
+    Quit,
+    /// 캐릭터셋 지정 저장 확인 다이얼로그 (탭 ID, 대상 캐릭터셋, 문제 위치)
+    LossySave {
+        tab_id: u64,
+        charset: Charset,
+        line: usize,
+        col: usize,
+        ch: char,
+    },
+}
+
+/// MCP 파괴적 커맨드 사용자 확인 대기 요청 (`9.7`)
+pub struct McpConfirmRequest {
+    /// 커맨드 ID
+    pub command_id: String,
+    /// 커맨드 제목
+    pub title: String,
+    /// 전달된 인자 문자열
+    pub args: Value,
+    /// 실행 결과 회신 채널
+    pub reply: Sender<Result<Value, String>>,
+}
+
+/// 찾기/바꾸기 UI 상태
+#[derive(Clone, Debug, Default)]
+pub struct FindBarState {
+    pub open: bool,
+    pub show_replace: bool,
+    pub query: String,
+    pub replacement: String,
+    pub case_sensitive: bool,
+    pub whole_word: bool,
+    pub use_regex: bool,
+    pub error: Option<String>,
+}
+
+/// 폴더 전체 검색 상태
+#[derive(Clone, Debug, Default)]
+pub struct FolderSearchState {
+    pub query: String,
+    pub case_sensitive: bool,
+    pub whole_word: bool,
+    pub use_regex: bool,
+    pub hits: Vec<FolderSearchHit>,
+    pub searching: bool,
+    pub error: Option<String>,
+}
+
+/// 앱 공유 상태 (`CommandRegistry<AppState>` 컨텍스트)
+pub struct AppState {
+    pub paths: AppPaths,
+    pub config: AppConfig,
+    pub i18n: I18nCatalog,
+    pub light_theme: Theme,
+    pub dark_theme: Theme,
+    pub os_dark: bool,
+    pub theme_dirty: bool,
+    /// 기본 글꼴 변경 시 다음 프레임에서 폰트를 즉시 재적용하기 위한 플래그 (Phase 13)
+    pub font_dirty: bool,
+
+    pub tabs: Vec<DocumentTab>,
+    pub active_tab: usize,
+    pub next_tab_id: u64,
+
+    pub workspace_root: Option<PathBuf>,
+    pub file_tree: Option<FileTreeNode>,
+    pub sidebar_open: bool,
+    pub sidebar_tab: SidebarTab,
+
+    pub find_bar: FindBarState,
+    pub folder_search: FolderSearchState,
+    pub goto_line_open: bool,
+    pub goto_line_input: String,
+    pub command_palette_open: bool,
+    pub command_palette_query: String,
+    pub settings_open: bool,
+    /// 이미 열려 있는 별도 설정 창을 다시 호출했을 때 포커스를 주기 위한 플래그 (13.1)
+    pub settings_focus_requested: bool,
+    /// 설정 창 글꼴 검색 입력어 (13.4)
+    pub settings_font_filter: String,
+    /// 경량 스캔된 사용 가능 글꼴 목록 (설정 창 최초 열림 시 지연 채움, 13.3)
+    pub available_fonts: Option<Vec<crate::fonts::FontCandidate>>,
+    /// Windows 전용 `.md` 기본 프로그램 등록 상태 캐시 (Phase 14)
+    #[cfg(windows)]
+    pub win_md_assoc_status: Option<crate::win_assoc::MdAssocStatus>,
+    pub encoding_picker_mode: Option<EncodingPickerMode>,
+    pub language_picker_open: bool,
+    /// 프로그래밍 언어 선택 창 검색어
+    pub language_picker_query: String,
+    /// 언어 선택 창이 방금 열려 검색창 포커스가 필요한지 여부
+    pub language_picker_just_opened: bool,
+
+    pub pending_modal: Option<PendingModal>,
+    pub status_message: Option<(String, Instant)>,
+
+    /// Ctrl+K 코드 단축키 대기 여부
+    pub chord_ctrl_k: bool,
+    /// 앱 종료 허용 여부 (저장 확인 통과 시 true)
+    pub allow_close: bool,
+
+    pub region_hint: Option<&'static str>,
+    pub undo_budget: Arc<BudgetTracker>,
+    pub doc_budget: Arc<BudgetTracker>,
+    pub block_budget: Arc<BudgetTracker>,
+    pub highlight_budget: Arc<BudgetTracker>,
+    pub syntax_engine: Arc<SyntaxEngine>,
+    pub image_cache: ImageCache,
+    pub mermaid_cache: MermaidCache,
+
+    /// 파일 감시 이벤트 수신 채널 (외부 변경 감지용)
+    pub watch_rx: Receiver<PathBuf>,
+    pub watch_tx: Sender<PathBuf>,
+
+    /// 폴더 검색 비동기 결과 수신
+    pub search_rx: Option<Receiver<Result<Vec<FolderSearchHit>, String>>>,
+    pub search_cancel: Option<Arc<AtomicBool>>,
+
+    /// 비-GUI 명령에서 요청된 다이얼로그 플래그
+    pub request_open_file_dialog: bool,
+    pub request_open_folder_dialog: bool,
+    pub request_save_as_dialog: bool,
+    pub request_save_encoding_dialog: Option<Charset>,
+    /// 인쇄 미리보기 요청 (Phase 7)
+    pub request_print_preview: bool,
+    /// PDF 내보내기 요청 (지정 경로 없으면 다이얼로그)
+    pub request_export_pdf: Option<Option<PathBuf>>,
+    /// Git 복제 폴더 선택 다이얼로그 요청 (Phase 8)
+    pub request_clone_url: Option<String>,
+    /// Git 소스 제어 및 Diff/Blame 상태 (Phase 8)
+    pub git: crate::git_ui::GitPanelState,
+    /// MCP 파괴적 커맨드 사용자 확인 대기 (9.7)
+    pub pending_mcp_confirm: Option<McpConfirmRequest>,
+    /// 확장 기능 런타임 상태 (Phase 10)
+    pub ext: crate::ext_ui::ExtensionHostState,
+    /// WASM 확장에서 예약한 후속 에디터 커맨드 (10.3)
+    pub ext_queued_commands: Vec<(String, Value)>,
+}
+
+/// 상태 표시줄 캐릭터셋 팝업 모드
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EncodingPickerMode {
+    Reopen,
+    Save,
+}
+
+impl AppState {
+    /// 기본 상태 생성 및 설정 로드
+    pub fn new(os_dark: bool) -> Self {
+        let paths = AppPaths::resolve();
+        let config = AppConfig::load_or_default(&paths.config_file).unwrap_or_default();
+        let i18n = I18nCatalog::new(config.language);
+        let locale = platform::system_locale();
+        let region_hint = platform::region_hint_from_locale(locale.as_deref());
+        let undo_budget = Arc::new(BudgetTracker::new(BudgetKind::Undo));
+        let doc_budget = Arc::new(BudgetTracker::new(BudgetKind::Documents));
+        let block_budget = Arc::new(BudgetTracker::new(BudgetKind::LargeFileBlocks));
+        let highlight_budget = new_highlight_budget();
+        let syntax_engine = Arc::new(SyntaxEngine::new());
+        let doc_render_budget = Arc::new(BudgetTracker::new(BudgetKind::DocumentRender));
+        let image_cache = ImageCache::new(doc_render_budget);
+        let mermaid_cache = MermaidCache::new(new_mermaid_budget());
+        let (watch_tx, watch_rx) = mpsc::channel();
+
+        let mut state = AppState {
+            paths,
+            config,
+            i18n,
+            light_theme: Theme::builtin_light(),
+            dark_theme: Theme::builtin_dark(),
+            os_dark,
+            theme_dirty: true,
+            font_dirty: false,
+            tabs: Vec::new(),
+            active_tab: 0,
+            next_tab_id: 1,
+            workspace_root: None,
+            file_tree: None,
+            sidebar_open: false,
+            sidebar_tab: SidebarTab::Files,
+            find_bar: FindBarState::default(),
+            folder_search: FolderSearchState::default(),
+            goto_line_open: false,
+            goto_line_input: String::new(),
+            command_palette_open: false,
+            command_palette_query: String::new(),
+            settings_open: false,
+            settings_focus_requested: false,
+            settings_font_filter: String::new(),
+            available_fonts: None,
+            #[cfg(windows)]
+            win_md_assoc_status: None,
+            encoding_picker_mode: None,
+            language_picker_open: false,
+            language_picker_query: String::new(),
+            language_picker_just_opened: false,
+            pending_modal: None,
+            status_message: None,
+            chord_ctrl_k: false,
+            allow_close: false,
+            region_hint,
+            undo_budget,
+            doc_budget,
+            block_budget,
+            highlight_budget,
+            syntax_engine,
+            image_cache,
+            mermaid_cache,
+            watch_rx,
+            watch_tx,
+            search_rx: None,
+            search_cancel: None,
+            request_open_file_dialog: false,
+            request_open_folder_dialog: false,
+            request_save_as_dialog: false,
+            request_save_encoding_dialog: None,
+            request_print_preview: false,
+            request_export_pdf: None,
+            request_clone_url: None,
+            git: crate::git_ui::GitPanelState::default(),
+            pending_mcp_confirm: None,
+            ext: crate::ext_ui::ExtensionHostState::default(),
+            ext_queued_commands: Vec::new(),
+        };
+        state.new_untitled_tab();
+        state
+    }
+
+    /// 현재 유효 테마 (커스텀 확장 테마 지정 시 우선 적용)
+    pub fn active_theme(&self) -> &Theme {
+        if let Some(custom_name) = &self.config.custom_theme
+            && let Some((_, theme)) = self.ext.custom_themes.iter().find(|(n, _)| n == custom_name)
+        {
+            return theme;
+        }
+        match self.config.theme {
+            ThemePreference::Light => &self.light_theme,
+            ThemePreference::Dark => &self.dark_theme,
+            ThemePreference::System => {
+                if self.os_dark {
+                    &self.dark_theme
+                } else {
+                    &self.light_theme
+                }
+            }
+        }
+    }
+
+    /// MCP `resources/list` 용 열린 문서/작업 공간 리소스 목록 (`9.5`)
+    pub fn list_mcp_resources(&self) -> Vec<Value> {
+        let mut list = vec![json!({
+            "uri": "mdx://workspace/info",
+            "name": "MDX Workspace Info",
+            "description": "열린 작업 폴더, 활성 탭 ID, 열린 탭 목록 요약",
+            "mimeType": "application/json"
+        })];
+        for tab in &self.tabs {
+            let mime = if tab.language.id == "markdown" {
+                "text/markdown"
+            } else {
+                "text/plain"
+            };
+            list.push(json!({
+                "uri": format!("mdx://tab/{}", tab.id),
+                "name": tab.title,
+                "description": tab.path.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "제목 없음 (미저장)".into()),
+                "mimeType": mime
+            }));
+        }
+        list
+    }
+
+    /// MCP `resources/read` 용 리소스 본문 조회 (`9.5`, 대용량 파일은 최대 2MB 까지만 안전하게 읽기)
+    pub fn read_mcp_resource(&self, uri: &str) -> Result<Vec<Value>, String> {
+        const MAX_RESOURCE_BYTES: usize = 2 * 1024 * 1024;
+        if uri == "mdx://workspace/info" {
+            let tabs_json: Vec<Value> = self
+                .tabs
+                .iter()
+                .enumerate()
+                .map(|(idx, t)| {
+                    json!({
+                        "id": t.id,
+                        "active": idx == self.active_tab,
+                        "title": t.title,
+                        "path": t.path.as_ref().map(|p| p.display().to_string()),
+                        "language": t.language.id,
+                        "dirty": t.buffer.is_dirty(),
+                        "bytes": t.buffer.len_bytes(),
+                    })
+                })
+                .collect();
+            let payload = json!({
+                "workspaceRoot": self.workspace_root.as_ref().map(|p| p.display().to_string()),
+                "tabs": tabs_json,
+            });
+            return Ok(vec![json!({
+                "uri": uri,
+                "mimeType": "application/json",
+                "text": serde_json::to_string_pretty(&payload).unwrap_or_default()
+            })]);
+        }
+        if let Some(id_str) = uri.strip_prefix("mdx://tab/")
+            && let Ok(tab_id) = id_str.parse::<u64>()
+            && let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id)
+        {
+            let total = tab.buffer.len_bytes() as usize;
+            let mut text = if total <= MAX_RESOURCE_BYTES {
+                tab.buffer.to_full_string().map_err(|e| e.to_string())?
+            } else {
+                // 대용량 파일은 메모리 보호를 위해 앞 2MB 까지만 읽는다
+                let mut head = String::new();
+                let limit_lines = tab.buffer.len_lines().unwrap_or(10_000).min(10_000);
+                for ln in 0..limit_lines {
+                    let _ = tab.buffer.read_line(ln, &mut head);
+                    if head.len() >= MAX_RESOURCE_BYTES {
+                        break;
+                    }
+                }
+                head.push_str("\n\n[... MDX MCP: 대용량 문서이므로 앞부분 일부만 표시됨 ...]");
+                head
+            };
+            if text.len() > MAX_RESOURCE_BYTES {
+                let mut end = MAX_RESOURCE_BYTES;
+                while !text.is_char_boundary(end) {
+                    end -= 1;
+                }
+                text.truncate(end);
+            }
+            let mime = if tab.language.id == "markdown" {
+                "text/markdown"
+            } else {
+                "text/plain"
+            };
+            return Ok(vec![json!({
+                "uri": uri,
+                "mimeType": mime,
+                "text": text
+            })]);
+        }
+        Err(format!("존재하지 않는 리소스 URI: {uri}"))
+    }
+
+    /// 활성 탭 불변 참조
+    pub fn current_tab(&self) -> Option<&DocumentTab> {
+        self.tabs.get(self.active_tab)
+    }
+
+    /// 활성 탭 가변 참조
+    pub fn current_tab_mut(&mut self) -> Option<&mut DocumentTab> {
+        self.tabs.get_mut(self.active_tab)
+    }
+
+    /// 하단 상태 알림 설정
+    pub fn notify(&mut self, msg: impl Into<String>) {
+        self.status_message = Some((msg.into(), Instant::now()));
+    }
+
+    /// 오래된 알림 정리
+    pub fn expire_notification(&mut self) {
+        if let Some((_, at)) = &self.status_message
+            && at.elapsed() > Duration::from_secs(5)
+        {
+            self.status_message = None;
+        }
+    }
+
+    /// 새 빈 탭 추가
+    pub fn new_untitled_tab(&mut self) -> usize {
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        let title = self.i18n.get("tab_untitled").to_string();
+        let tab = DocumentTab::new_empty(
+            id,
+            title,
+            self.undo_budget.clone(),
+            self.doc_budget.clone(),
+            &self.syntax_engine,
+            self.highlight_budget.clone(),
+        );
+        self.tabs.push(tab);
+        self.active_tab = self.tabs.len() - 1;
+        self.active_tab
+    }
+
+    /// 파일 또는 폴더 경로 열기
+    pub fn open_path(&mut self, path: &Path) -> Result<(), String> {
+        if path.is_dir() {
+            self.open_folder(path.to_path_buf());
+            return Ok(());
+        }
+        let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        // 이미 열려 있는 파일이면 해당 탭으로 전환
+        if let Some(idx) = self.tabs.iter().position(|t| t.path.as_ref() == Some(&canon)) {
+            self.active_tab = idx;
+            return Ok(());
+        }
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        let tab = DocumentTab::open_file(
+            id,
+            canon,
+            self.region_hint,
+            self.undo_budget.clone(),
+            self.doc_budget.clone(),
+            self.block_budget.clone(),
+            &self.syntax_engine,
+            self.highlight_budget.clone(),
+        )?;
+        // 유일한 탭이 수정되지 않은 빈 새 탭이면 교체한다
+        if self.tabs.len() == 1
+            && self.tabs[0].path.is_none()
+            && !self.tabs[0].buffer.is_dirty()
+            && self.tabs[0].buffer.len_bytes() == 0
+        {
+            self.tabs[0] = tab;
+            self.active_tab = 0;
+        } else {
+            self.tabs.push(tab);
+            self.active_tab = self.tabs.len() - 1;
+        }
+        if self.git.repo_root.is_none() {
+            crate::git_ui::refresh_git_repo(self);
+        } else {
+            self.git.gutter_cache_key = None;
+        }
+        Ok(())
+    }
+
+    /// 폴더(작업 영역) 열기
+    pub fn open_folder(&mut self, dir: PathBuf) {
+        let mut root = FileTreeNode::new_dir(dir.clone());
+        root.expanded = true;
+        root.ensure_loaded();
+        self.workspace_root = Some(dir);
+        self.file_tree = Some(root);
+        self.sidebar_open = true;
+        self.sidebar_tab = SidebarTab::Files;
+        crate::git_ui::refresh_git_repo(self);
+    }
+
+    /// 활성 탭 저장 (경로 없으면 Save As 대화상자 요청)
+    pub fn save_active_tab(&mut self) -> Result<bool, String> {
+        let Some(tab) = self.tabs.get(self.active_tab) else {
+            return Ok(false);
+        };
+        let Some(path) = tab.path.clone() else {
+            self.request_save_as_dialog = true;
+            return Ok(false);
+        };
+        let charset = tab.charset;
+        self.save_tab_to_path(self.active_tab, &path, charset, false)?;
+        Ok(true)
+    }
+
+    /// 특정 탭을 지정 경로와 캐릭터셋으로 저장 (표현 불가 문자 확인 포함)
+    pub fn save_tab_to_path(
+        &mut self,
+        idx: usize,
+        path: &Path,
+        charset: Charset,
+        allow_lossy: bool,
+    ) -> Result<bool, String> {
+        let tab = self.tabs.get_mut(idx).ok_or_else(|| "탭이 없습니다".to_string())?;
+        if !allow_lossy && let Some((line, col, ch)) = tab.check_unmappable(charset)? {
+            let tab_id = tab.id;
+            self.pending_modal = Some(PendingModal::LossySave { tab_id, charset, line, col, ch });
+            return Ok(false);
+        }
+        tab.save_to(path, charset, allow_lossy)?;
+        self.git.gutter_cache_key = None;
+        self.git.pending_refresh_at = Some(Instant::now());
+        self.notify(format!("저장 완료: {}", path.display()));
+        Ok(true)
+    }
+
+    /// 탭 닫기 시도 (저장 안 된 변경이 있으면 확인 모달)
+    pub fn try_close_tab(&mut self, idx: usize) {
+        let Some(tab) = self.tabs.get(idx) else { return };
+        if tab.buffer.is_dirty() {
+            self.pending_modal = Some(PendingModal::CloseTab(tab.id));
+        } else {
+            self.force_close_tab_by_id(tab.id);
+        }
+    }
+
+    /// 탭 ID 로 강제 닫기
+    pub fn force_close_tab_by_id(&mut self, tab_id: u64) {
+        if let Some(pos) = self.tabs.iter().position(|t| t.id == tab_id) {
+            self.tabs.remove(pos);
+            if self.tabs.is_empty() {
+                self.new_untitled_tab();
+            } else if self.active_tab >= self.tabs.len() {
+                self.active_tab = self.tabs.len() - 1;
+            }
+        }
+    }
+
+    /// 언어 전환 (ko <-> en) 및 카탈로그 갱신
+    pub fn set_ui_language(&mut self, lang: UiLanguage) {
+        self.config.language = lang;
+        self.i18n = I18nCatalog::new(lang);
+        let _ = self.config.save(&self.paths.config_file);
+    }
+
+    /// 테마 전환 (Light <-> Dark)
+    pub fn toggle_theme(&mut self) {
+        let next = match self.active_theme().kind {
+            mdx_core::theme::ThemeKind::Light => ThemePreference::Dark,
+            mdx_core::theme::ThemeKind::Dark => ThemePreference::Light,
+        };
+        self.config.theme = next;
+        self.theme_dirty = true;
+        let _ = self.config.save(&self.paths.config_file);
+    }
+
+    /// 활성 문서에서 검색 실행
+    pub fn run_document_find(&mut self) {
+        self.find_bar.error = None;
+        let opts = SearchOptions {
+            query: self.find_bar.query.clone(),
+            case_sensitive: self.find_bar.case_sensitive,
+            whole_word: self.find_bar.whole_word,
+            use_regex: self.find_bar.use_regex,
+        };
+        let Some(tab) = self.tabs.get_mut(self.active_tab) else { return };
+        if opts.query.is_empty() {
+            tab.search_matches.clear();
+            tab.active_match = 0;
+            return;
+        }
+        if tab.is_large_file {
+            match stream_find_in_buffer(&tab.buffer, &opts, 0, 500) {
+                Ok(stream_hits) => {
+                    tab.search_matches = stream_hits
+                        .into_iter()
+                        .filter_map(|h| {
+                            let pos = tab.buffer.position_of(h.start).ok()?;
+                            Some(SearchMatch {
+                                start: h.start as usize,
+                                end: h.end as usize,
+                                line: pos.line as usize + 1,
+                                column: pos.column as usize + 1,
+                            })
+                        })
+                        .collect();
+                    if tab.active_match >= tab.search_matches.len() {
+                        tab.active_match = 0;
+                    }
+                }
+                Err(err) => {
+                    tab.search_matches.clear();
+                    self.find_bar.error = Some(err);
+                }
+            }
+            return;
+        }
+        let Ok(text) = tab.buffer.to_full_string() else { return };
+        match find_all_in_str(&text, &opts) {
+            Ok(matches) => {
+                tab.search_matches = matches;
+                if tab.active_match >= tab.search_matches.len() {
+                    tab.active_match = 0;
+                }
+            }
+            Err(err) => {
+                tab.search_matches.clear();
+                self.find_bar.error = Some(err);
+            }
+        }
+    }
+
+    /// 다음/이전 검색 결과로 이동
+    pub fn jump_find_match(&mut self, forward: bool) {
+        self.run_document_find();
+        let Some(tab) = self.tabs.get_mut(self.active_tab) else { return };
+        if tab.search_matches.is_empty() {
+            return;
+        }
+        if forward {
+            tab.active_match = (tab.active_match + 1) % tab.search_matches.len();
+        } else {
+            tab.active_match = if tab.active_match == 0 {
+                tab.search_matches.len() - 1
+            } else {
+                tab.active_match - 1
+            };
+        }
+        let m = tab.search_matches[tab.active_match].clone();
+        if let (Ok(s), Ok(e)) = (
+            tab.buffer.position_of(m.start as u64),
+            tab.buffer.position_of(m.end as u64),
+        ) {
+            tab.selection = Selection { anchor: s, head: e };
+            tab.scroll_to_line = Some(s.line);
+        }
+    }
+
+    /// 현재 선택 또는 문서 전체 바꾸기
+    pub fn replace_matches(&mut self, replace_all: bool) {
+        self.find_bar.error = None;
+        let opts = SearchOptions {
+            query: self.find_bar.query.clone(),
+            case_sensitive: self.find_bar.case_sensitive,
+            whole_word: self.find_bar.whole_word,
+            use_regex: self.find_bar.use_regex,
+        };
+        let replacement = self.find_bar.replacement.clone();
+        let Some(tab) = self.tabs.get_mut(self.active_tab) else { return };
+        if replace_all {
+            let Ok(text) = tab.buffer.to_full_string() else { return };
+            match replace_all_in_str(&text, &replacement, &opts) {
+                Ok((new_text, count)) => {
+                    let len = tab.buffer.len_bytes();
+                    let _ = tab.buffer.delete(0..len);
+                    let _ = tab.buffer.insert(0, &new_text);
+                    tab.clamp_selection();
+                    self.notify(format!("{count}개 바꾸기 완료"));
+                    self.run_document_find();
+                }
+                Err(err) => self.find_bar.error = Some(err),
+            }
+        } else {
+            if tab.search_matches.is_empty() {
+                self.jump_find_match(true);
+                return;
+            }
+            let Some(m) = tab.search_matches.get(tab.active_match).cloned() else { return };
+            let _ = tab.buffer.delete(m.start as u64..m.end as u64);
+            let _ = tab.buffer.insert(m.start as u64, &replacement);
+            if let Ok(pos) = tab.buffer.position_of((m.start + replacement.len()) as u64) {
+                tab.selection = Selection::caret(pos);
+            }
+            self.jump_find_match(true);
+        }
+    }
+
+    /// 폴더 전체 검색 시작 (백그라운드 스레드)
+    pub fn start_folder_search(&mut self) {
+        let Some(root) = self.workspace_root.clone() else {
+            self.folder_search.error = Some("먼저 폴더를 여세요".to_string());
+            return;
+        };
+        if let Some(cancel) = self.search_cancel.take() {
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        let opts = SearchOptions {
+            query: self.folder_search.query.clone(),
+            case_sensitive: self.folder_search.case_sensitive,
+            whole_word: self.folder_search.whole_word,
+            use_regex: self.folder_search.use_regex,
+        };
+        self.folder_search.error = None;
+        self.folder_search.hits.clear();
+        self.folder_search.searching = true;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_bg = Arc::clone(&cancel);
+        let (tx, rx) = mpsc::channel();
+        self.search_cancel = Some(cancel);
+        self.search_rx = Some(rx);
+        std::thread::Builder::new()
+            .name("mdx-folder-search".into())
+            .spawn(move || {
+                let res = search_folder(&root, &opts, 2000, &cancel_bg);
+                let _ = tx.send(res);
+            })
+            .ok();
+    }
+
+    /// 활성 문서(또는 선택 영역)에 공백 변환 함수를 적용한다. (Phase 1.19)
+    pub fn apply_text_transform(&mut self, op: fn(&str) -> (String, usize)) {
+        let Some(tab) = self.tabs.get_mut(self.active_tab) else { return };
+        if !tab.view_mode.is_editable() {
+            self.notify("문서 모드에서는 편집할 수 없습니다. 텍스트 모드로 전환하세요.");
+            return;
+        }
+        let (range_start, range_end) = if tab.selection.is_empty() {
+            (0u64, tab.buffer.len_bytes())
+        } else {
+            let (a, b) = tab.selection.ordered();
+            let Ok(s) = tab.buffer.offset_of(a) else { return };
+            let Ok(e) = tab.buffer.offset_of(b) else { return };
+            (s, e)
+        };
+        let mut src = String::new();
+        if tab.buffer.read_range(range_start..range_end, &mut src).is_err() {
+            return;
+        }
+        let (dst, count) = op(&src);
+        if dst == src {
+            self.notify("변경할 공백이 없습니다.");
+            return;
+        }
+        if tab.buffer.delete(range_start..range_end).is_ok() {
+            let _ = tab.buffer.insert(range_start, &dst);
+            tab.clamp_selection();
+            tab.highlighter.invalidate_from(0);
+            if count > 0 {
+                self.notify(format!("공백 정리 완료 ({count}개 치환)"));
+            } else {
+                self.notify("공백 정리 완료");
+            }
+        }
+    }
+}
+
+/// 모든 내장 커맨드를 [`CommandRegistry`] 에 등록한다. (PLAN.md 1.9 / 9.4)
+pub fn build_command_registry() -> CommandRegistry<AppState> {
+    let mut reg: CommandRegistry<AppState> = CommandRegistry::new();
+
+    // ── 파일 ──
+    reg.register(
+        CommandMeta::new(ids::FILE_NEW, "새 파일")
+            .description("빈 텍스트 탭을 새로 연다")
+            .kind(CommandKind::Mutating)
+            .keybinding("Ctrl+N"),
+        |s, _| {
+            let idx = s.new_untitled_tab();
+            Ok(json!({ "tabIndex": idx }))
+        },
+    )
+    .unwrap();
+
+    reg.register(
+        CommandMeta::new(ids::FILE_OPEN, "파일 열기")
+            .description("지정 경로의 파일을 열거나 경로가 없으면 파일 선택 창을 연다")
+            .kind(CommandKind::Mutating)
+            .args_schema(json!({
+                "type": "object",
+                "properties": { "path": { "type": "string", "description": "열 파일 경로" } }
+            }))
+            .keybinding("Ctrl+O"),
+        |s, args| {
+            if let Some(p) = args.get("path").and_then(Value::as_str) {
+                s.open_path(Path::new(p)).map_err(CommandError::Failed)?;
+                Ok(json!({ "opened": p }))
+            } else {
+                s.request_open_file_dialog = true;
+                Ok(json!({ "dialog": "openFile" }))
+            }
+        },
+    )
+    .unwrap();
+
+    reg.register(
+        CommandMeta::new(ids::FILE_OPEN_FOLDER, "폴더 열기")
+            .description("작업 영역 폴더를 열고 파일 트리를 표시한다")
+            .kind(CommandKind::Mutating)
+            .args_schema(json!({
+                "type": "object",
+                "properties": { "path": { "type": "string" } }
+            }))
+            .keybinding("Ctrl+K Ctrl+O"),
+        |s, args| {
+            if let Some(p) = args.get("path").and_then(Value::as_str) {
+                s.open_folder(PathBuf::from(p));
+                Ok(json!({ "folder": p }))
+            } else {
+                s.request_open_folder_dialog = true;
+                Ok(json!({ "dialog": "openFolder" }))
+            }
+        },
+    )
+    .unwrap();
+
+    reg.register(
+        CommandMeta::new(ids::FILE_SAVE, "저장")
+            .description("활성 문서를 디스크에 저장한다")
+            .kind(CommandKind::Destructive)
+            .keybinding("Ctrl+S"),
+        |s, _| {
+            let saved = s.save_active_tab().map_err(CommandError::Failed)?;
+            Ok(json!({ "saved": saved }))
+        },
+    )
+    .unwrap();
+
+    reg.register(
+        CommandMeta::new(ids::FILE_SAVE_AS, "다른 이름으로 저장")
+            .description("새 경로를 지정하여 저장한다")
+            .kind(CommandKind::Destructive)
+            .args_schema(json!({
+                "type": "object",
+                "properties": { "path": { "type": "string" } }
+            }))
+            .keybinding("Ctrl+Shift+S"),
+        |s, args| {
+            if let Some(p) = args.get("path").and_then(Value::as_str) {
+                let charset = s.current_tab().map(|t| t.charset).unwrap_or(Charset::Utf8);
+                let ok = s
+                    .save_tab_to_path(s.active_tab, Path::new(p), charset, false)
+                    .map_err(CommandError::Failed)?;
+                Ok(json!({ "saved": ok, "path": p }))
+            } else {
+                s.request_save_as_dialog = true;
+                Ok(json!({ "dialog": "saveAs" }))
+            }
+        },
+    )
+    .unwrap();
+
+    reg.register(
+        CommandMeta::new(ids::FILE_REOPEN_WITH_ENCODING, "다른 캐릭터셋으로 다시 열기")
+            .description("열려 있는 파일을 지정한 캐릭터셋으로 다시 디코딩한다")
+            .kind(CommandKind::Mutating)
+            .args_schema(json!({
+                "type": "object",
+                "properties": { "charset": { "type": "string", "description": "예: utf-8, cp949, euc-kr, utf-16le" } },
+                "required": ["charset"]
+            })),
+        |s, args| {
+            let Some(label) = args.get("charset").and_then(Value::as_str) else {
+                s.encoding_picker_mode = Some(EncodingPickerMode::Reopen);
+                return Ok(json!({ "picker": "reopen" }));
+            };
+            let cs = Charset::from_label(label)
+                .ok_or_else(|| CommandError::InvalidArgs(format!("알 수 없는 캐릭터셋: {label}")))?;
+            let undo = s.undo_budget.clone();
+            let docb = s.doc_budget.clone();
+            let blockb = s.block_budget.clone();
+            let tab = s.current_tab_mut().ok_or_else(|| CommandError::Unavailable("열린 탭 없음".into()))?;
+            tab.reopen_with_encoding(cs, undo, docb, blockb).map_err(CommandError::Failed)?;
+            Ok(json!({ "charset": cs.display_name() }))
+        },
+    )
+    .unwrap();
+
+    reg.register(
+        CommandMeta::new(ids::FILE_SAVE_WITH_ENCODING, "캐릭터셋 지정하여 저장")
+            .description("지정한 캐릭터셋으로 인코딩하여 저장한다")
+            .kind(CommandKind::Destructive)
+            .args_schema(json!({
+                "type": "object",
+                "properties": {
+                    "charset": { "type": "string" },
+                    "allowLossy": { "type": "boolean" }
+                },
+                "required": ["charset"]
+            })),
+        |s, args| {
+            let Some(label) = args.get("charset").and_then(Value::as_str) else {
+                s.encoding_picker_mode = Some(EncodingPickerMode::Save);
+                return Ok(json!({ "picker": "save" }));
+            };
+            let cs = Charset::from_label(label)
+                .ok_or_else(|| CommandError::InvalidArgs(format!("알 수 없는 캐릭터셋: {label}")))?;
+            let allow_lossy = args.get("allowLossy").and_then(Value::as_bool).unwrap_or(false);
+            let path = s.current_tab().and_then(|t| t.path.clone());
+            if let Some(p) = path {
+                let ok = s.save_tab_to_path(s.active_tab, &p, cs, allow_lossy).map_err(CommandError::Failed)?;
+                Ok(json!({ "saved": ok, "charset": cs.display_name() }))
+            } else {
+                s.request_save_encoding_dialog = Some(cs);
+                Ok(json!({ "dialog": "saveWithEncoding" }))
+            }
+        },
+    )
+    .unwrap();
+
+    reg.register(
+        CommandMeta::new(ids::FILE_CONVERT_LINE_ENDING, "줄바꿈 형식 변환")
+            .description("문서의 줄바꿈 형식을 LF 또는 CRLF 로 변환한다")
+            .kind(CommandKind::Mutating)
+            .args_schema(json!({
+                "type": "object",
+                "properties": { "lineEnding": { "type": "string", "enum": ["LF", "CRLF", "CR"] } },
+                "required": ["lineEnding"]
+            })),
+        |s, args| {
+            let le = match args.get("lineEnding").and_then(Value::as_str) {
+                Some("LF") | Some("lf") => LineEnding::Lf,
+                Some("CRLF") | Some("crlf") => LineEnding::CrLf,
+                Some("CR") | Some("cr") => LineEnding::Cr,
+                _ => return Err(CommandError::InvalidArgs("lineEnding 은 LF, CRLF, CR 중 하나".into())),
+            };
+            let tab = s.current_tab_mut().ok_or_else(|| CommandError::Unavailable("열린 탭 없음".into()))?;
+            let changed = tab.convert_line_ending(le).map_err(CommandError::Failed)?;
+            Ok(json!({ "changed": changed, "lineEnding": le.display_name() }))
+        },
+    )
+    .unwrap();
+
+    reg.register(
+        CommandMeta::new(ids::FILE_CLOSE, "탭 닫기")
+            .description("현재 활성 탭을 닫는다")
+            .kind(CommandKind::Mutating)
+            .keybinding("Ctrl+W"),
+        |s, _| {
+            s.try_close_tab(s.active_tab);
+            Ok(json!({ "ok": true }))
+        },
+    )
+    .unwrap();
+
+    reg.register(
+        CommandMeta::new(ids::FILE_INFO, "파일 정보")
+            .description("활성 문서의 용량, 줄 수, 캐릭터셋, 줄바꿈, 언어를 반환한다")
+            .kind(CommandKind::ReadOnly),
+        |s, _| {
+            let tab = s.current_tab().ok_or_else(|| CommandError::Unavailable("열린 탭 없음".into()))?;
+            let info = tab.file_info();
+            Ok(json!({
+                "path": info.path.as_ref().map(|p| p.display().to_string()),
+                "sizeBytes": info.size_bytes,
+                "lineCount": info.line_count,
+                "charset": info.charset.display_name(),
+                "lineEnding": info.line_ending.display_name(),
+                "language": info.language.id,
+                "dirty": tab.buffer.is_dirty(),
+                "summary": info.status_text(),
+            }))
+        },
+    )
+    .unwrap();
+
+    // ── 편집 ──
+    reg.register(
+        CommandMeta::new(ids::EDIT_UNDO, "실행 취소")
+            .kind(CommandKind::Mutating)
+            .keybinding("Ctrl+Z"),
+        |s, _| {
+            let tab = s.current_tab_mut().ok_or_else(|| CommandError::Unavailable("열린 탭 없음".into()))?;
+            if let Ok(Some(off)) = tab.buffer.undo() {
+                if let Ok(pos) = tab.buffer.position_of(off) {
+                    tab.selection = Selection::caret(pos);
+                }
+                tab.highlighter.invalidate_from(0);
+                tab.scroll_to_cursor = true;
+                return Ok(json!({ "undone": true }));
+            }
+            Ok(json!({ "undone": false }))
+        },
+    )
+    .unwrap();
+
+    reg.register(
+        CommandMeta::new(ids::EDIT_REDO, "다시 실행")
+            .kind(CommandKind::Mutating)
+            .keybinding("Ctrl+Y"),
+        |s, _| {
+            let tab = s.current_tab_mut().ok_or_else(|| CommandError::Unavailable("열린 탭 없음".into()))?;
+            if let Ok(Some(off)) = tab.buffer.redo() {
+                if let Ok(pos) = tab.buffer.position_of(off) {
+                    tab.selection = Selection::caret(pos);
+                }
+                tab.highlighter.invalidate_from(0);
+                tab.scroll_to_cursor = true;
+                return Ok(json!({ "redone": true }));
+            }
+            Ok(json!({ "redone": false }))
+        },
+    )
+    .unwrap();
+
+    reg.register(
+        CommandMeta::new(ids::EDIT_SELECT_ALL, "모두 선택")
+            .kind(CommandKind::ReadOnly)
+            .keybinding("Ctrl+A"),
+        |s, _| {
+            if let Some(tab) = s.current_tab_mut() {
+                select_all(tab);
+            }
+            Ok(json!({ "ok": true }))
+        },
+    )
+    .unwrap();
+
+    reg.register(
+        CommandMeta::new(ids::EDIT_FIND, "찾기")
+            .description("열린 문서 내에서 검색어를 찾는다")
+            .kind(CommandKind::ReadOnly)
+            .args_schema(json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string" },
+                    "caseSensitive": { "type": "boolean" },
+                    "wholeWord": { "type": "boolean" },
+                    "useRegex": { "type": "boolean" }
+                }
+            }))
+            .keybinding("Ctrl+F"),
+        |s, args| {
+            s.find_bar.open = true;
+            if let Some(cs) = args.get("caseSensitive").and_then(Value::as_bool) {
+                s.find_bar.case_sensitive = cs;
+            }
+            if let Some(ww) = args.get("wholeWord").and_then(Value::as_bool) {
+                s.find_bar.whole_word = ww;
+            }
+            if let Some(rx) = args.get("useRegex").and_then(Value::as_bool) {
+                s.find_bar.use_regex = rx;
+            }
+            if let Some(q) = args.get("query").and_then(Value::as_str) {
+                s.find_bar.query = q.to_string();
+                s.run_document_find();
+            }
+            Ok(json!({ "matches": s.current_tab().map(|t| t.search_matches.len()).unwrap_or(0) }))
+        },
+    )
+    .unwrap();
+
+    reg.register(
+        CommandMeta::new(ids::EDIT_REPLACE, "바꾸기")
+            .description("열린 문서 내 검색 결과를 바꾼다 (replaceAll=true 시 전체 바꾸기)")
+            .kind(CommandKind::Mutating)
+            .args_schema(json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string" },
+                    "replacement": { "type": "string" },
+                    "replaceAll": { "type": "boolean" }
+                }
+            }))
+            .keybinding("Ctrl+H"),
+        |s, args| {
+            s.find_bar.open = true;
+            s.find_bar.show_replace = true;
+            if let Some(q) = args.get("query").and_then(Value::as_str) {
+                s.find_bar.query = q.to_string();
+                s.run_document_find();
+            }
+            if let Some(rep) = args.get("replacement").and_then(Value::as_str) {
+                s.find_bar.replacement = rep.to_string();
+                let all = args.get("replaceAll").and_then(Value::as_bool).unwrap_or(false);
+                s.replace_matches(all);
+            }
+            Ok(json!({ "ok": true }))
+        },
+    )
+    .unwrap();
+
+    reg.register(
+        CommandMeta::new(ids::EDIT_FIND_IN_FILES, "폴더 내 전체 검색")
+            .description("작업 폴더 내 모든 파일을 검색한다 (대소문자/정규식 지원)")
+            .kind(CommandKind::ReadOnly)
+            .args_schema(json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string" },
+                    "caseSensitive": { "type": "boolean" },
+                    "useRegex": { "type": "boolean" }
+                }
+            }))
+            .keybinding("Ctrl+Shift+F"),
+        |s, args| {
+            s.sidebar_open = true;
+            s.sidebar_tab = SidebarTab::Search;
+            if let Some(q) = args.get("query").and_then(Value::as_str) {
+                s.folder_search.query = q.to_string();
+                if let Some(cs) = args.get("caseSensitive").and_then(Value::as_bool) {
+                    s.folder_search.case_sensitive = cs;
+                }
+                if let Some(re) = args.get("useRegex").and_then(Value::as_bool) {
+                    s.folder_search.use_regex = re;
+                }
+                s.start_folder_search();
+            }
+            Ok(json!({ "searching": s.folder_search.searching }))
+        },
+    )
+    .unwrap();
+
+    reg.register(
+        CommandMeta::new(ids::EDIT_GOTO_LINE, "줄로 이동")
+            .kind(CommandKind::ReadOnly)
+            .args_schema(json!({
+                "type": "object",
+                "properties": { "line": { "type": "integer", "minimum": 1 } }
+            }))
+            .keybinding("Ctrl+G"),
+        |s, args| {
+            if let Some(line1) = args.get("line").and_then(Value::as_u64) {
+                let tab = s.current_tab_mut().ok_or_else(|| CommandError::Unavailable("열린 탭 없음".into()))?;
+                let max_line = tab.buffer.len_lines().unwrap_or(1).max(1);
+                let target = line1.saturating_sub(1).min(max_line - 1);
+                tab.selection = Selection::caret(Position { line: target, column: 0 });
+                tab.scroll_to_line = Some(target);
+                Ok(json!({ "line": target + 1 }))
+            } else {
+                s.goto_line_open = true;
+                s.goto_line_input.clear();
+                Ok(json!({ "dialog": "gotoLine" }))
+            }
+        },
+    )
+    .unwrap();
+
+    reg.register(
+        CommandMeta::new(ids::EDIT_TRIM_LINE_ENDS, "각 줄 양 끝 공백 제거")
+            .description("문서 또는 선택 영역의 각 줄 앞뒤 공백을 제거한다")
+            .kind(CommandKind::Mutating),
+        |s, _| {
+            s.apply_text_transform(|txt| (text_ops::trim_line_ends(txt), 0));
+            Ok(json!({ "ok": true }))
+        },
+    )
+    .unwrap();
+
+    reg.register(
+        CommandMeta::new(ids::EDIT_TRIM_DOCUMENT, "문서 양 끝 공백 제거")
+            .description("문서 또는 선택 영역 전체의 앞뒤 공백을 제거한다")
+            .kind(CommandKind::Mutating),
+        |s, _| {
+            s.apply_text_transform(|txt| (text_ops::trim_document_ends(txt), 0));
+            Ok(json!({ "ok": true }))
+        },
+    )
+    .unwrap();
+
+    reg.register(
+        CommandMeta::new(ids::EDIT_TRIM_TRAILING, "줄 끝 공백 제거")
+            .description("각 줄 뒤쪽 공백을 제거한다")
+            .kind(CommandKind::Mutating),
+        |s, _| {
+            s.apply_text_transform(|txt| (text_ops::trim_trailing_whitespace(txt), 0));
+            Ok(json!({ "ok": true }))
+        },
+    )
+    .unwrap();
+
+    reg.register(
+        CommandMeta::new(ids::EDIT_NORMALIZE_WHITESPACE, "비정상 공백 치환")
+            .description("특수/전각/비분리 공백 문자를 일반 ASCII 공백(U+0020)으로 치환한다")
+            .kind(CommandKind::Mutating),
+        |s, _| {
+            s.apply_text_transform(text_ops::normalize_abnormal_whitespace);
+            Ok(json!({ "ok": true }))
+        },
+    )
+    .unwrap();
+
+    // ── MCP / 프로그래밍 편집 공용 커맨드 ──
+    reg.register(
+        CommandMeta::new(ids::EDIT_GET_TEXT, "텍스트 읽기")
+            .description("활성 문서의 지정 줄 범위 텍스트를 읽는다")
+            .kind(CommandKind::ReadOnly)
+            .args_schema(json!({
+                "type": "object",
+                "properties": {
+                    "startLine": { "type": "integer", "minimum": 1 },
+                    "endLine": { "type": "integer", "minimum": 1 }
+                }
+            })),
+        |s, args| {
+            let tab = s.current_tab().ok_or_else(|| CommandError::Unavailable("열린 탭 없음".into()))?;
+            let total = tab.buffer.len_lines().unwrap_or(1).max(1);
+            let start = args.get("startLine").and_then(Value::as_u64).unwrap_or(1).saturating_sub(1).min(total - 1);
+            let end = args.get("endLine").and_then(Value::as_u64).unwrap_or(total).min(total);
+            let mut lines = Vec::new();
+            let mut buf = String::new();
+            // 요청된 줄 범위만 버퍼에서 읽는다
+            for l in start..end {
+                buf.clear();
+                tab.buffer.read_line(l, &mut buf).map_err(|e| CommandError::Failed(e.to_string()))?;
+                lines.push(buf.clone());
+            }
+            Ok(json!({ "startLine": start + 1, "endLine": end, "text": lines.join("\n") }))
+        },
+    )
+    .unwrap();
+
+    reg.register(
+        CommandMeta::new(ids::EDIT_REPLACE_RANGE, "범위 텍스트 교체")
+            .description("줄/열(0기반 바이트) 범위 또는 전체 텍스트를 교체한다")
+            .kind(CommandKind::Mutating)
+            .args_schema(json!({
+                "type": "object",
+                "properties": {
+                    "startLine": { "type": "integer", "minimum": 1 },
+                    "startCol": { "type": "integer", "minimum": 0 },
+                    "endLine": { "type": "integer", "minimum": 1 },
+                    "endCol": { "type": "integer", "minimum": 0 },
+                    "text": { "type": "string" }
+                },
+                "required": ["text"]
+            })),
+        |s, args| {
+            let text = args.get("text").and_then(Value::as_str).ok_or_else(|| CommandError::InvalidArgs("text 필요".into()))?;
+            let tab = s.current_tab_mut().ok_or_else(|| CommandError::Unavailable("열린 탭 없음".into()))?;
+            if let (Some(sl), Some(sc), Some(el), Some(ec)) = (
+                args.get("startLine").and_then(Value::as_u64),
+                args.get("startCol").and_then(Value::as_u64),
+                args.get("endLine").and_then(Value::as_u64),
+                args.get("endCol").and_then(Value::as_u64),
+            ) {
+                let start_off = tab
+                    .buffer
+                    .offset_of(Position { line: sl.saturating_sub(1), column: sc as u32 })
+                    .map_err(|e| CommandError::Failed(e.to_string()))?;
+                let end_off = tab
+                    .buffer
+                    .offset_of(Position { line: el.saturating_sub(1), column: ec as u32 })
+                    .map_err(|e| CommandError::Failed(e.to_string()))?;
+                tab.buffer.delete(start_off..end_off).map_err(|e| CommandError::Failed(e.to_string()))?;
+                tab.buffer.insert(start_off, text).map_err(|e| CommandError::Failed(e.to_string()))?;
+            } else {
+                replace_selection_with(tab, text);
+            }
+            tab.clamp_selection();
+            Ok(json!({ "ok": true }))
+        },
+    )
+    .unwrap();
+
+    reg.register(
+        CommandMeta::new(ids::EDIT_GET_SELECTION, "선택 영역 조회")
+            .description("현재 커서 위치와 선택 텍스트를 반환한다")
+            .kind(CommandKind::ReadOnly),
+        |s, _| {
+            let tab = s.current_tab().ok_or_else(|| CommandError::Unavailable("열린 탭 없음".into()))?;
+            Ok(json!({
+                "anchor": { "line": tab.selection.anchor.line + 1, "column": tab.selection.anchor.column },
+                "head": { "line": tab.selection.head.line + 1, "column": tab.selection.head.column },
+                "text": selected_text(tab),
+            }))
+        },
+    )
+    .unwrap();
+
+    // ── 보기 ──
+    reg.register(
+        CommandMeta::new(ids::VIEW_TOGGLE_THEME, "밝은/어두운 테마 전환")
+            .kind(CommandKind::Mutating),
+        |s, _| {
+            s.toggle_theme();
+            Ok(json!({ "theme": s.active_theme().name }))
+        },
+    )
+    .unwrap();
+
+    reg.register(
+        CommandMeta::new(ids::VIEW_SET_LANGUAGE, "언어 수동 지정")
+            .kind(CommandKind::Mutating)
+            .args_schema(json!({
+                "type": "object",
+                "properties": { "language": { "type": "string" } }
+            })),
+        |s, args| {
+            let Some(id) = args.get("language").and_then(Value::as_str) else {
+                s.language_picker_open = true;
+                s.language_picker_query.clear();
+                s.language_picker_just_opened = true;
+                return Ok(json!({ "picker": "language" }));
+            };
+            let def = language::language_by_id(id)
+                .or_else(|| language::all_languages().into_iter().find(|l| l.display_name.eq_ignore_ascii_case(id)))
+                .ok_or_else(|| CommandError::InvalidArgs(format!("알 수 없는 언어: {id}")))?;
+            let engine = s.syntax_engine.clone();
+            let tab = s.current_tab_mut().ok_or_else(|| CommandError::Unavailable("열린 탭 없음".into()))?;
+            tab.language = def;
+            tab.manual_language = true;
+            if !tab.supports_markdown_modes() {
+                tab.view_mode = ViewMode::Text;
+            }
+            tab.highlighter.set_language(&engine, def.id);
+            Ok(json!({ "language": def.id }))
+        },
+    )
+    .unwrap();
+
+    reg.register(
+        CommandMeta::new(ids::VIEW_TOGGLE_SIDEBAR, "사이드바 표시/숨기기")
+            .kind(CommandKind::Mutating)
+            .keybinding("Ctrl+B"),
+        |s, _| {
+            s.sidebar_open = !s.sidebar_open;
+            Ok(json!({ "open": s.sidebar_open }))
+        },
+    )
+    .unwrap();
+
+    reg.register(
+        CommandMeta::new(ids::VIEW_SETTINGS, "설정")
+            .kind(CommandKind::ReadOnly),
+        |s, _| {
+            s.settings_open = true;
+            s.settings_focus_requested = true;
+            #[cfg(windows)]
+            {
+                s.win_md_assoc_status = None;
+            }
+            Ok(json!({ "ok": true }))
+        },
+    )
+    .unwrap();
+
+    // ── Windows 전용 파일 연결 커맨드 (Phase 14.3) ──
+    #[cfg(windows)]
+    {
+        reg.register(
+            CommandMeta::new(ids::APP_REGISTER_MD_ASSOCIATION, ".md 기본 프로그램으로 등록 (Windows)")
+                .description("현재 사용자 레지스트리(HKCU)에 MDX 를 .md 파일 기본 프로그램으로 등록한다")
+                .kind(CommandKind::Mutating),
+            |s, _| {
+                let exe = std::env::current_exe().map_err(|e| CommandError::Failed(e.to_string()))?;
+                let status = crate::win_assoc::register_md_association(&exe).map_err(CommandError::Failed)?;
+                let overridden = status.is_overridden_by_other_user_choice();
+                s.win_md_assoc_status = Some(status);
+                if overridden {
+                    s.notify(".md 연결을 등록했습니다. 이미 다른 앱이 기본값이면 Windows 연결 프로그램에서 MDX 를 선택해 주세요.");
+                } else {
+                    s.notify("MDX 를 .md 파일 기본 프로그램으로 등록했습니다.");
+                }
+                Ok(json!({ "registered": true, "userChoiceOverridden": overridden }))
+            },
+        )
+        .unwrap();
+
+        reg.register(
+            CommandMeta::new(ids::APP_UNREGISTER_MD_ASSOCIATION, ".md 기본 프로그램 등록 해제 (Windows)")
+                .description("현재 사용자 레지스트리(HKCU)에서 MDX 의 .md 파일 연결 등록을 제거한다")
+                .kind(CommandKind::Mutating),
+            |s, _| {
+                crate::win_assoc::unregister_md_association().map_err(CommandError::Failed)?;
+                s.win_md_assoc_status = Some(crate::win_assoc::MdAssocStatus::Unregistered);
+                s.notify(".md 파일 기본 프로그램 등록을 해제했습니다.");
+                Ok(json!({ "unregistered": true }))
+            },
+        )
+        .unwrap();
+    }
+
+    // ── 작업 공간 ──
+    reg.register(
+        CommandMeta::new(ids::WORKBENCH_COMMAND_PALETTE, "커맨드 팔레트")
+            .kind(CommandKind::ReadOnly)
+            .hide_from_mcp()
+            .keybinding("Ctrl+Shift+P"),
+        |s, _| {
+            s.command_palette_open = !s.command_palette_open;
+            s.command_palette_query.clear();
+            Ok(json!({ "open": s.command_palette_open }))
+        },
+    )
+    .unwrap();
+
+    reg.register(
+        CommandMeta::new(ids::WORKBENCH_LIST_TABS, "열린 탭 목록")
+            .description("현재 에디터에 열려 있는 모든 탭과 활성 탭 인덱스를 반환한다")
+            .kind(CommandKind::ReadOnly),
+        |s, _| {
+            let list: Vec<Value> = s
+                .tabs
+                .iter()
+                .enumerate()
+                .map(|(i, t)| {
+                    json!({
+                        "index": i,
+                        "id": t.id,
+                        "title": t.title,
+                        "path": t.path.as_ref().map(|p| p.display().to_string()),
+                        "dirty": t.buffer.is_dirty(),
+                        "active": i == s.active_tab,
+                    })
+                })
+                .collect();
+            Ok(json!({ "tabs": list, "activeTab": s.active_tab }))
+        },
+    )
+    .unwrap();
+
+    reg.register(
+        CommandMeta::new(ids::WORKBENCH_ACTIVATE_TAB, "탭 활성화")
+            .kind(CommandKind::Mutating)
+            .args_schema(json!({
+                "type": "object",
+                "properties": { "index": { "type": "integer", "minimum": 0 } },
+                "required": ["index"]
+            })),
+        |s, args| {
+            let idx = args.get("index").and_then(Value::as_u64).ok_or_else(|| CommandError::InvalidArgs("index".into()))? as usize;
+            if idx >= s.tabs.len() {
+                return Err(CommandError::InvalidArgs(format!("유효하지 않은 탭 인덱스: {idx}")));
+            }
+            s.active_tab = idx;
+            Ok(json!({ "activeTab": idx }))
+        },
+    )
+    .unwrap();
+
+    // ── 마크다운 ──
+    reg.register(
+        CommandMeta::new(ids::MARKDOWN_TOGGLE_MODE, "문서/텍스트 모드 전환")
+            .kind(CommandKind::Mutating)
+            .keybinding("Ctrl+Shift+V"),
+        |s, _| {
+            let tab = s.current_tab_mut().ok_or_else(|| CommandError::Unavailable("열린 탭 없음".into()))?;
+            if !tab.supports_markdown_modes() {
+                return Err(CommandError::Unavailable("Markdown 파일이 아닙니다".into()));
+            }
+            tab.view_mode = tab.view_mode.toggled();
+            Ok(json!({ "mode": tab.view_mode.as_str() }))
+        },
+    )
+    .unwrap();
+
+    reg.register(
+        CommandMeta::new(ids::MARKDOWN_SET_MODE, "문서/텍스트 모드 지정")
+            .kind(CommandKind::Mutating)
+            .args_schema(json!({
+                "type": "object",
+                "properties": { "mode": { "type": "string", "enum": ["document", "text"] } },
+                "required": ["mode"]
+            })),
+        |s, args| {
+            let mode_str = args.get("mode").and_then(Value::as_str).ok_or_else(|| CommandError::InvalidArgs("mode".into()))?;
+            let mode = ViewMode::parse(mode_str).ok_or_else(|| CommandError::InvalidArgs("document 또는 text".into()))?;
+            let tab = s.current_tab_mut().ok_or_else(|| CommandError::Unavailable("열린 탭 없음".into()))?;
+            tab.view_mode = mode;
+            Ok(json!({ "mode": tab.view_mode.as_str() }))
+        },
+    )
+    .unwrap();
+
+    reg.register(
+        CommandMeta::new(ids::MARKDOWN_PRINT, "인쇄 (A4)")
+            .description("A4 페이지 분할 인쇄 미리보기 및 프린터 출력을 연다")
+            .kind(CommandKind::ReadOnly)
+            .keybinding("Ctrl+P"),
+        |s, _| {
+            if s.current_tab().is_none() {
+                return Err(CommandError::Unavailable("열린 탭 없음".into()));
+            }
+            s.request_print_preview = true;
+            Ok(json!({ "preview": true }))
+        },
+    )
+    .unwrap();
+
+    reg.register(
+        CommandMeta::new(ids::MARKDOWN_EXPORT_PDF, "PDF 로 내보내기 (A4)")
+            .description("활성 문서를 A4 PDF 파일로 저장한다")
+            .kind(CommandKind::Destructive)
+            .args_schema(json!({
+                "type": "object",
+                "properties": { "path": { "type": "string", "description": "저장할 PDF 경로" } }
+            })),
+        |s, args| {
+            if s.current_tab().is_none() {
+                return Err(CommandError::Unavailable("열린 탭 없음".into()));
+            }
+            let path = args.get("path").and_then(Value::as_str).map(PathBuf::from);
+            s.request_export_pdf = Some(path);
+            Ok(json!({ "queued": true }))
+        },
+    )
+    .unwrap();
+
+    // ── 편집기 선택 삭제(팔레트 보조) ──
+    reg.register(
+        CommandMeta::new("edit.deleteSelection", "선택 영역 삭제")
+            .hide_from_mcp()
+            .kind(CommandKind::Mutating),
+        |s, _| {
+            if let Some(tab) = s.current_tab_mut() {
+                delete_selection(tab);
+            }
+            Ok(json!({ "ok": true }))
+        },
+    )
+    .ok();
+
+    crate::git_ui::register_git_commands(&mut reg);
+    reg
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commands_cover_file_encoding_whitespace_and_search() {
+        let reg = build_command_registry();
+        let mut s = AppState::new(false);
+        let dir = std::env::temp_dir().join(format!("mdx_app_state_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let file_path = dir.join("sample.txt");
+        std::fs::write(&file_path, "  hello\u{00A0}world  \nsecond line\n").unwrap();
+
+        reg.execute(&mut s, ids::FILE_OPEN, json!({ "path": file_path.display().to_string() })).unwrap();
+        assert_eq!(s.tabs.len(), 1);
+        assert_eq!(s.tabs[0].line_ending, LineEnding::Lf);
+
+        // 비정상 공백 치환 + 각 줄 양 끝 공백 제거
+        reg.execute(&mut s, ids::EDIT_NORMALIZE_WHITESPACE, json!({})).unwrap();
+        reg.execute(&mut s, ids::EDIT_TRIM_LINE_ENDS, json!({})).unwrap();
+        assert_eq!(s.tabs[0].buffer.to_full_string().unwrap(), "hello world\nsecond line\n");
+
+        // 줄바꿈 변환 (LF -> CRLF) + 저장
+        reg.execute(&mut s, ids::FILE_CONVERT_LINE_ENDING, json!({ "lineEnding": "CRLF" })).unwrap();
+        assert_eq!(s.tabs[0].buffer.to_full_string().unwrap(), "hello world\r\nsecond line\r\n");
+        reg.execute(&mut s, ids::FILE_SAVE, json!({})).unwrap();
+        assert!(!s.tabs[0].buffer.is_dirty());
+
+        // EUC-KR 저장 시도 시 한글 불가 여부가 아니라 ASCII 는 성공, 한글 추가 시 확인 모달 생성
+        s.tabs[0].buffer.insert(0, "😀").unwrap();
+        reg.execute(&mut s, ids::FILE_SAVE_WITH_ENCODING, json!({ "charset": "cp949" })).unwrap();
+        assert!(matches!(s.pending_modal, Some(PendingModal::LossySave { .. })));
+
+        // 찾기
+        let found = reg.execute(&mut s, ids::EDIT_FIND, json!({ "query": "world" })).unwrap();
+        assert_eq!(found["matches"], 1);
+
+        // MCP 노출 커맨드 전체의 인자 스키마/리소스 검사 (9.4, 9.5)
+        for meta in reg.list().filter(|m| m.expose_to_mcp) {
+            assert_eq!(meta.args_schema["type"], "object", "{} 스키마 type 누락", meta.id);
+        }
+        let resources = s.list_mcp_resources();
+        assert!(resources.iter().any(|r| r["uri"] == "mdx://workspace/info"));
+        let tab_uri = format!("mdx://tab/{}", s.tabs[0].id);
+        let read_res = s.read_mcp_resource(&tab_uri).unwrap();
+        assert!(read_res[0]["text"].as_str().unwrap().contains("world"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

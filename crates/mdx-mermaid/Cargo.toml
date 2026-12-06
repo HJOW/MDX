@@ -1,0 +1,17 @@
+[package]
+name = "mdx-mermaid"
+description = "MDX Mermaid 도표 렌더링 (mermaid-rs-renderer + resvg)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+mdx-core.workspace = true
+mermaid-rs-renderer.workspace = true
+resvg.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

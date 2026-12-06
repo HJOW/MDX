@@ -1,0 +1,17 @@
+[package]
+name = "mdx-launcher"
+description = "MDX 에디터 경량 실행 런처 (스플래시 표시 및 동일 경로 mdx_app 동적 로딩)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "mdx"
+path = "src/main.rs"
+
+[dependencies]
+
+[lints]
+workspace = true

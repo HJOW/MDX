@@ -1,0 +1,16 @@
+# Rust 빌드 산출물
+/target/
+
+# 배포 스크립트 산출물
+/dist/
+
+# 편집기/OS 부산물
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+
+# 로컬 전용 설정
+*.local.toml

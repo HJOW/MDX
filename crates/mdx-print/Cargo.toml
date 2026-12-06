@@ -1,0 +1,17 @@
+[package]
+name = "mdx-print"
+description = "MDX 인쇄: A4 페이지 설정, 페이지 분할(빈 공간 자동 삽입), PDF/프린터 출력 백엔드"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+image.workspace = true
+krilla.workspace = true
+mdx-core.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

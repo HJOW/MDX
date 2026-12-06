@@ -1,0 +1,19 @@
+# 예제 확장: WASM 코드 확장 (단어/줄/바이트 수 세기)
+# 호스트 ABI: crates/mdx-ext-host/src/wasm_runtime.rs 참고
+
+id = "mdx.example-wordcount"
+name = "단어 수 세기 (WASM 예제)"
+version = "0.1.0"
+api_version = 1
+description = "활성 문서의 바이트·단어·줄 수를 세어 상태 표시줄 알림으로 보여 주는 WASM 코드 확장 예제."
+authors = ["MDX"]
+main = "wordcount.wasm"
+
+[[contributes.commands]]
+id = "mdx.example-wordcount.count"
+title = "확장: 문서 단어 수 세기"
+expose_to_mcp = true
+
+[[contributes.keybindings]]
+command = "mdx.example-wordcount.count"
+key = "Ctrl+Alt+W"

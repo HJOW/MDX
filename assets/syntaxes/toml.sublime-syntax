@@ -1,0 +1,51 @@
+%YAML 1.2
+---
+# MDX 자체 작성 문법 정의 (Apache License 2.0)
+name: TOML
+file_extensions: [toml]
+scope: source.toml
+contexts:
+  main:
+    - match: '#.*$'
+      scope: comment.line.number-sign.toml
+    - match: '^\s*\[\[?[^\]]+\]?\]'
+      scope: entity.name.section.toml
+    - match: '"""'
+      scope: string.quoted.triple.toml
+      push: triple_string
+    - match: '"'
+      scope: string.quoted.double.toml
+      push: double_string
+    - match: "'"
+      scope: string.quoted.single.toml
+      push: single_string
+    - match: '\b(true|false)\b'
+      scope: constant.language.toml
+    - match: '\b\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})?)?\b'
+      scope: constant.numeric.date.toml
+    - match: '\b[+-]?(0[xob][0-9a-fA-F_]+|\d[\d_]*(\.[\d_]+)?([eE][+-]?\d+)?|inf|nan)\b'
+      scope: constant.numeric.toml
+    - match: '\b([A-Za-z0-9_-]+)\s*(?==)'
+      scope: variable.other.key.toml
+    - match: '='
+      scope: keyword.operator.assignment.toml
+  triple_string:
+    - match: '"""'
+      scope: string.quoted.triple.toml
+      pop: true
+    - match: .
+      scope: string.quoted.triple.toml
+  double_string:
+    - match: \\.
+      scope: constant.character.escape.toml
+    - match: '"'
+      scope: string.quoted.double.toml
+      pop: true
+    - match: .
+      scope: string.quoted.double.toml
+  single_string:
+    - match: "'"
+      scope: string.quoted.single.toml
+      pop: true
+    - match: .
+      scope: string.quoted.single.toml

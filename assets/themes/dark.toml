@@ -1,0 +1,42 @@
+# MDX 내장 어두운 테마
+# 형식: crates/mdx-core/src/theme.rs 의 Theme 구조체 참고. 색상은 "#RRGGBB" 또는 "#RRGGBBAA".
+
+name = "MDX Dark"
+kind = "dark"
+
+[ui]
+background = "#1E1E1E"
+foreground = "#D4D4D4"
+gutter_background = "#1E1E1E"
+gutter_foreground = "#858585"
+current_line = "#2A2D2E"
+selection = "#264F78"
+cursor = "#AEAFAD"
+panel_background = "#252526"
+border = "#3C3C3C"
+accent = "#3794FF"
+status_bar_background = "#2D2D30"
+status_bar_foreground = "#CCCCCC"
+tab_active_background = "#1E1E1E"
+tab_inactive_background = "#2D2D2D"
+git_added = "#81B88B"
+git_modified = "#E2C08D"
+git_deleted = "#C74E39"
+
+[syntax]
+comment = "#6A9955"
+keyword = "#569CD6"
+string = "#CE9178"
+number = "#B5CEA8"
+type = "#4EC9B0"
+function = "#DCDCAA"
+variable = "#9CDCFE"
+constant = "#4FC1FF"
+operator = "#D4D4D4"
+punctuation = "#808080"
+tag = "#569CD6"
+attribute = "#9CDCFE"
+macro = "#C586C0"
+heading = "#569CD6"
+link = "#3794FF"
+invalid = "#F44747"

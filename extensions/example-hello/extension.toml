@@ -1,0 +1,26 @@
+# 예제 확장: 선언형 확장 (코드 없음)
+# 형식 정의: crates/mdx-ext-api/src/lib.rs 의 ExtensionManifest
+
+id = "mdx.example-hello"
+name = "Hello 예제 확장"
+version = "0.1.0"
+api_version = 1
+description = "확장 매니페스트 형식을 보여 주는 예제. *.hello 파일을 일반 텍스트 계열 언어로 등록한다."
+authors = ["MDX"]
+
+# 코드 확장이라면 WASM 진입점을 지정한다 (HISTORY.md D-10 확정 후 지원)
+# main = "hello.wasm"
+
+[[contributes.languages]]
+id = "hello"
+name = "Hello"
+extensions = ["hello"]
+
+# 커맨드 ID 는 반드시 "확장ID." 으로 시작해야 한다
+# [[contributes.commands]]
+# id = "mdx.example-hello.sayHello"
+# title = "인사하기"
+
+# [[contributes.keybindings]]
+# command = "mdx.example-hello.sayHello"
+# key = "Ctrl+Alt+H"

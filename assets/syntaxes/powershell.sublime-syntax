@@ -1,0 +1,40 @@
+%YAML 1.2
+---
+# MDX 자체 작성 문법 정의 (Apache License 2.0)
+name: PowerShell
+file_extensions: [ps1, psm1, psd1]
+scope: source.powershell
+contexts:
+  main:
+    - match: '#.*$'
+      scope: comment.line.number-sign.powershell
+    - match: '"'
+      scope: string.quoted.double.powershell
+      push: double_string
+    - match: "'"
+      scope: string.quoted.single.powershell
+      push: single_string
+    - match: '(?i)\b(begin|break|catch|class|continue|data|define|do|dynamicparam|else|elseif|end|enum|exit|filter|finally|for|foreach|from|function|if|in|param|process|return|switch|throw|trap|try|until|using|while|workflow)\b'
+      scope: keyword.control.powershell
+    - match: '(?i)\$(true|false|null)\b'
+      scope: constant.language.powershell
+    - match: '\$[A-Za-z_][A-Za-z0-9_:]*'
+      scope: variable.other.powershell
+    - match: '\b\d+(\.\d+)?\b'
+      scope: constant.numeric.powershell
+    - match: '\b[A-Za-z]+-[A-Za-z0-9]+\b'
+      scope: entity.name.function.powershell
+  double_string:
+    - match: '`.'
+      scope: constant.character.escape.powershell
+    - match: '"'
+      scope: string.quoted.double.powershell
+      pop: true
+    - match: .
+      scope: string.quoted.double.powershell
+  single_string:
+    - match: "'"
+      scope: string.quoted.single.powershell
+      pop: true
+    - match: .
+      scope: string.quoted.single.powershell

@@ -1,0 +1,42 @@
+%YAML 1.2
+---
+# MDX 자체 작성 문법 정의 (Apache License 2.0)
+name: Kotlin
+file_extensions: [kt, kts]
+scope: source.kotlin
+contexts:
+  main:
+    - match: //.*$
+      scope: comment.line.double-slash.kotlin
+    - match: /\*
+      scope: comment.block.kotlin
+      push: block_comment
+    - match: '"'
+      scope: string.quoted.double.kotlin
+      push: double_string
+    - match: '@[A-Za-z_][A-Za-z0-9_]*'
+      scope: entity.other.attribute-name.kotlin
+    - match: '\b(abstract|actual|annotation|as|break|by|catch|class|companion|const|constructor|continue|crossinline|data|do|else|enum|expect|external|final|finally|for|fun|if|import|in|infix|init|inline|inner|interface|internal|is|lateinit|noinline|object|open|operator|out|override|package|private|protected|public|reified|return|sealed|super|suspend|tailrec|this|throw|try|typealias|val|var|vararg|when|where|while)\b'
+      scope: keyword.control.kotlin
+    - match: '\b(Any|Boolean|Byte|Char|Double|Float|Int|List|Long|Map|Nothing|Set|Short|String|Unit)\b'
+      scope: support.type.kotlin
+    - match: '\b(true|false|null)\b'
+      scope: constant.language.kotlin
+    - match: '\b(0[xXbB][0-9a-fA-F_]+|\d[\d_]*(\.[\d_]+)?[fFuUlL]?)\b'
+      scope: constant.numeric.kotlin
+    - match: '\b([A-Za-z_][A-Za-z0-9_]*)\s*(?=\()'
+      scope: entity.name.function.kotlin
+  block_comment:
+    - match: \*/
+      scope: comment.block.kotlin
+      pop: true
+    - match: .
+      scope: comment.block.kotlin
+  double_string:
+    - match: \\.
+      scope: constant.character.escape.kotlin
+    - match: '"'
+      scope: string.quoted.double.kotlin
+      pop: true
+    - match: .
+      scope: string.quoted.double.kotlin

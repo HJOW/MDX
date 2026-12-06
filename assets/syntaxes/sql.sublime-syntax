@@ -1,0 +1,82 @@
+%YAML 1.2
+---
+# MDX 자체 작성 SQL 문법 정의 (Apache License 2.0, PLAN.md Phase 15)
+# 표준 ANSI SQL 및 PostgreSQL / MySQL / SQLite / T-SQL / PL/SQL 주요 구문 지원
+name: SQL
+file_extensions: [sql, ddl, dml, psql, pgsql, mysql, sqlite]
+scope: source.sql
+contexts:
+  main:
+    - match: --.*$
+      scope: comment.line.double-dash.sql
+    - match: '#.*$'
+      scope: comment.line.number-sign.sql
+    - match: /\*
+      scope: comment.block.sql
+      push: block_comment
+    - match: \$\$
+      scope: string.quoted.dollar.sql
+      push: dollar_string
+    - match: "'"
+      scope: string.quoted.single.sql
+      push: single_string
+    - match: '"'
+      scope: variable.other.quoted.double.sql
+      push: double_ident
+    - match: "`"
+      scope: variable.other.quoted.backtick.sql
+      push: backtick_ident
+    - match: '\[[A-Za-z0-9_.\s-]+\]'
+      scope: variable.other.quoted.bracket.sql
+    - match: '(@[A-Za-z_][A-Za-z0-9_]*|:[A-Za-z_][A-Za-z0-9_]*|\$\d+)'
+      scope: variable.parameter.sql
+    - match: '(?i)\b(TRUE|FALSE|NULL|UNKNOWN|CURRENT_DATE|CURRENT_TIME|CURRENT_TIMESTAMP|CURRENT_USER|LOCALTIME|LOCALTIMESTAMP|SYSDATE)\b'
+      scope: constant.language.sql
+    - match: '(?i)\b(SELECT|FROM|WHERE|JOIN|INNER|LEFT|RIGHT|FULL|OUTER|CROSS|NATURAL|ON|USING|GROUP|BY|HAVING|ORDER|ASC|DESC|LIMIT|OFFSET|FETCH|FIRST|NEXT|ROWS|ROW|ONLY|DISTINCT|ALL|AS|UNION|INTERSECT|EXCEPT|WITH|RECURSIVE|OVER|PARTITION|WINDOW|RANGE|UNBOUNDED|PRECEDING|FOLLOWING|CURRENT|CASE|WHEN|THEN|ELSE|END|AND|OR|NOT|IN|EXISTS|BETWEEN|LIKE|ILIKE|SIMILAR|TO|IS|INSERT|INTO|VALUES|UPDATE|SET|DELETE|MERGE|UPSERT|CONFLICT|DO|NOTHING|RETURNING|CREATE|ALTER|DROP|TRUNCATE|TABLE|VIEW|MATERIALIZED|INDEX|UNIQUE|PRIMARY|FOREIGN|KEY|REFERENCES|CONSTRAINT|CHECK|DEFAULT|AUTO_INCREMENT|AUTOINCREMENT|GENERATED|ALWAYS|IDENTITY|SCHEMA|DATABASE|TRIGGER|PROCEDURE|FUNCTION|DECLARE|BEGIN|COMMIT|ROLLBACK|SAVEPOINT|TRANSACTION|GRANT|REVOKE|EXPLAIN|ANALYZE|VACUUM|PRAGMA|USE|SHOW|DESCRIBE|IF|ELSIF|ELSEIF|LOOP|WHILE|FOR|RETURN|EXEC|EXECUTE|GO|TOP|CASCADE|RESTRICT|NULLS|LAST|FILTER|LATERAL|PIVOT|UNPIVOT|ADD|COLUMN|RENAME|REPLACE|TEMPORARY|TEMP|REPLACEMENT|MATCHED|SOURCE|TARGET|START|CONNECT|PRIOR)\b'
+      scope: keyword.control.sql
+    - match: '(?i)\b(INT|INTEGER|BIGINT|SMALLINT|TINYINT|MEDIUMINT|SERIAL|BIGSERIAL|SMALLSERIAL|NUMERIC|DECIMAL|DEC|FLOAT|REAL|DOUBLE|PRECISION|BOOL|BOOLEAN|BIT|CHAR|NCHAR|VARCHAR|NVARCHAR|VARCHAR2|NVARCHAR2|CHARACTER|VARYING|TEXT|TINYTEXT|MEDIUMTEXT|LONGTEXT|CLOB|NCLOB|BLOB|BYTEA|BINARY|VARBINARY|DATE|TIME|DATETIME|DATETIME2|TIMESTAMP|TIMESTAMPTZ|INTERVAL|YEAR|UUID|JSON|JSONB|XML|INET|CIDR|ARRAY|ENUM|MONEY|NUMBER|RAW|SYS_REFCURSOR)\b'
+      scope: support.type.sql
+    - match: '\b(0[xX][0-9a-fA-F]+|\d+(\.\d+)?([eE][+-]?\d+)?)\b'
+      scope: constant.numeric.sql
+    - match: '\b([A-Za-z_][A-Za-z0-9_]*)\s*(?=\()'
+      scope: support.function.sql
+    - match: '(::|->>|->|\|\||<>|!=|<=|>=|:=|[=<>+\-*/%])'
+      scope: keyword.operator.sql
+  block_comment:
+    - match: \*/
+      scope: comment.block.sql
+      pop: true
+    - match: .
+      scope: comment.block.sql
+  single_string:
+    - match: "''"
+      scope: constant.character.escape.sql
+    - match: \\.
+      scope: constant.character.escape.sql
+    - match: "'"
+      scope: string.quoted.single.sql
+      pop: true
+    - match: .
+      scope: string.quoted.single.sql
+  dollar_string:
+    - match: \$\$
+      scope: string.quoted.dollar.sql
+      pop: true
+    - match: .
+      scope: string.quoted.dollar.sql
+  double_ident:
+    - match: '""'
+      scope: constant.character.escape.sql
+    - match: '"'
+      scope: variable.other.quoted.double.sql
+      pop: true
+    - match: .
+      scope: variable.other.quoted.double.sql
+  backtick_ident:
+    - match: "``"
+      scope: constant.character.escape.sql
+    - match: "`"
+      scope: variable.other.quoted.backtick.sql
+      pop: true
+    - match: .
+      scope: variable.other.quoted.backtick.sql
