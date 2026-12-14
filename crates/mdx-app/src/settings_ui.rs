@@ -10,7 +10,7 @@ use mdx_core::i18n::UiLanguage;
 use mdx_core::theme::ThemePreference;
 
 use crate::fonts::{discover_available_fonts, to_color32};
-use crate::state::AppState;
+use crate::state::{AppState, SettingsTab};
 
 /// 설정 창 뷰포트 고정 식별자
 const SETTINGS_VIEWPORT_SALT: &str = "mdx_settings_separate_window";
@@ -82,267 +82,301 @@ pub fn bundled_fonts_dir() -> Option<std::path::PathBuf> {
         .and_then(|p| p.parent().map(|d| d.join("assets").join("fonts")))
 }
 
-/// 설정 창 본문(일반 / 글꼴 / 편집기 / Git·MCP)을 렌더링하고 변경 시 즉시 저장한다.
+/// 설정 창 본문을 5개 탭으로 렌더링하고 변경 시 즉시 저장한다.
 fn draw_settings_body(ui: &mut Ui, state: &mut AppState) {
     let mut changed = false;
     let mut lang_changed: Option<UiLanguage> = None;
 
+    ui.horizontal_wrapped(|ui| {
+        // 고정 순서의 5개 탭 중 현재 선택 항목만 본문에 표시한다.
+        ui.selectable_value(
+            &mut state.settings_tab,
+            SettingsTab::General,
+            state.i18n.get("settings_section_general"),
+        );
+        ui.selectable_value(
+            &mut state.settings_tab,
+            SettingsTab::Font,
+            state.i18n.get("settings_section_font"),
+        );
+        ui.selectable_value(
+            &mut state.settings_tab,
+            SettingsTab::Editor,
+            state.i18n.get("settings_section_editor"),
+        );
+        ui.selectable_value(
+            &mut state.settings_tab,
+            SettingsTab::GitMcp,
+            state.i18n.get("settings_section_git_mcp"),
+        );
+        ui.selectable_value(
+            &mut state.settings_tab,
+            SettingsTab::DefaultPrograms,
+            state.i18n.get("settings_section_default_programs"),
+        );
+    });
+    ui.separator();
+
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-        // ── 1) 일반 섹션 ──
-        ui.heading(state.i18n.get("settings_section_general"));
-        ui.label(format!(
-            "모드: {}",
-            if state.paths.portable { "휴대용 (Portable)" } else { "일반" }
-        ));
-        ui.small(format!("설정 파일: {}", state.paths.config_file.display()));
-        ui.add_space(6.0);
+        match state.settings_tab {
+            SettingsTab::General => {
+                // 일반 탭은 설치 모드, UI 언어, 테마만 표시한다.
+                ui.heading(state.i18n.get("settings_section_general"));
+                ui.label(format!(
+                    "모드: {}",
+                    if state.paths.portable { "휴대용 (Portable)" } else { "일반" }
+                ));
+                ui.small(format!("설정 파일: {}", state.paths.config_file.display()));
+                ui.add_space(6.0);
 
-        ui.horizontal(|ui| {
-            ui.label("UI 언어:");
-            if ui
-                .selectable_label(state.config.language == UiLanguage::Ko, "한국어")
-                .clicked()
-            {
-                lang_changed = Some(UiLanguage::Ko);
-            }
-            if ui
-                .selectable_label(state.config.language == UiLanguage::En, "English")
-                .clicked()
-            {
-                lang_changed = Some(UiLanguage::En);
-            }
-        });
-
-        ui.horizontal(|ui| {
-            ui.label("테마:");
-            // 내장 테마 3종 선택
-            for (pref, label) in [
-                (ThemePreference::System, "시스템 따르기"),
-                (ThemePreference::Light, "밝게"),
-                (ThemePreference::Dark, "어둡게"),
-            ] {
-                let active = state.config.custom_theme.is_none() && state.config.theme == pref;
-                if ui.selectable_label(active, label).clicked() {
-                    state.config.custom_theme = None;
-                    state.config.theme = pref;
-                    state.theme_dirty = true;
-                    changed = true;
-                }
-            }
-        });
-
-        if !state.ext.custom_themes.is_empty() {
-            ui.horizontal_wrapped(|ui| {
-                ui.label("확장 테마:");
-                let names: Vec<String> = state.ext.custom_themes.iter().map(|(n, _)| n.clone()).collect();
-                for name in names {
-                    let active = state.config.custom_theme.as_deref() == Some(name.as_str());
-                    if ui.selectable_label(active, &name).clicked() {
-                        state.config.custom_theme = Some(name);
-                        state.theme_dirty = true;
-                        changed = true;
+                ui.horizontal(|ui| {
+                    ui.label("UI 언어:");
+                    if ui
+                        .selectable_label(state.config.language == UiLanguage::Ko, "한국어")
+                        .clicked()
+                    {
+                        lang_changed = Some(UiLanguage::Ko);
                     }
-                }
-            });
-        }
+                    if ui
+                        .selectable_label(state.config.language == UiLanguage::En, "English")
+                        .clicked()
+                    {
+                        lang_changed = Some(UiLanguage::En);
+                    }
+                });
 
-        ui.separator();
-
-        // ── 2) 기본 글꼴 섹션 (Phase 13.4) ──
-        ui.heading(state.i18n.get("settings_section_font"));
-        let current_label = state
-            .config
-            .font_family
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| state.i18n.get("settings_font_system_default"))
-            .to_string();
-
-        ui.horizontal(|ui| {
-            ui.label(format!("{}:", state.i18n.get("settings_font_family")));
-            ui.strong(current_label);
-            if state.config.font_family.is_some()
-                && ui.small_button(state.i18n.get("settings_font_system_default")).clicked()
-            {
-                state.config.font_family = None;
-                state.font_dirty = true;
-                changed = true;
-            }
-        });
-
-        if ui
-            .add(egui::Slider::new(&mut state.config.font_size, 10.0..=28.0).text("글꼴 크기"))
-            .changed()
-        {
-            state.theme_dirty = true;
-            changed = true;
-        }
-
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut state.settings_font_filter)
-                    .hint_text(state.i18n.get("settings_font_search_placeholder"))
-                    .desired_width(240.0),
-            );
-            if ui.button(state.i18n.get("settings_font_refresh")).clicked() {
-                let bundled = bundled_fonts_dir();
-                let user = state.paths.config_dir.join("fonts");
-                state.available_fonts = Some(discover_available_fonts(bundled.as_deref(), Some(&user)));
-            }
-            let total = state.available_fonts.as_ref().map_or(0, Vec::len);
-            ui.small(state.i18n.format("settings_font_count", &[("count", &total.to_string())]));
-        });
-
-        let filter = state.settings_font_filter.trim().to_lowercase();
-        let mut chosen_font: Option<Option<String>> = None;
-        let bg = to_color32(state.active_theme().ui.background);
-        let border = to_color32(state.active_theme().ui.border);
-
-        egui::Frame::NONE
-            .fill(bg)
-            .stroke(egui::Stroke::new(1.0, border))
-            .inner_margin(egui::Margin::same(6))
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("settings_font_list")
-                    .max_height(150.0)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        let sys_label = state.i18n.get("settings_font_system_default");
-                        if filter.is_empty() || sys_label.to_lowercase().contains(&filter) {
-                            let is_sys = state.config.font_family.is_none();
-                            let prefix = if is_sys { "✓ " } else { "   " };
-                            if ui
-                                .add_sized(
-                                    [ui.available_width(), 22.0],
-                                    egui::Button::selectable(is_sys, ())
-                                        .left_text(format!("{prefix}{sys_label}")),
-                                )
-                                .clicked()
-                            {
-                                chosen_font = Some(None);
-                            }
+                ui.horizontal(|ui| {
+                    ui.label("테마:");
+                    // 내장 테마 3종 선택
+                    for (pref, label) in [
+                        (ThemePreference::System, "시스템 따르기"),
+                        (ThemePreference::Light, "밝게"),
+                        (ThemePreference::Dark, "어둡게"),
+                    ] {
+                        let active = state.config.custom_theme.is_none() && state.config.theme == pref;
+                        if ui.selectable_label(active, label).clicked() {
+                            state.config.custom_theme = None;
+                            state.config.theme = pref;
+                            state.theme_dirty = true;
+                            changed = true;
                         }
+                    }
+                });
 
-                        if let Some(list) = &state.available_fonts {
-                            // 검색어와 일치하는 글꼴 후보만 렌더링
-                            for cand in list {
-                                if !filter.is_empty() && !cand.family.to_lowercase().contains(&filter) {
-                                    continue;
-                                }
-                                let active = state
-                                    .config
-                                    .font_family
-                                    .as_deref()
-                                    .is_some_and(|f| f.eq_ignore_ascii_case(&cand.family));
-                                let prefix = if active { "✓ " } else { "   " };
-                                if ui
-                                    .add_sized(
-                                        [ui.available_width(), 22.0],
-                                        egui::Button::selectable(active, ())
-                                            .left_text(format!("{prefix}{}", cand.family)),
-                                    )
-                                    .clicked()
-                                {
-                                    chosen_font = Some(Some(cand.family.clone()));
-                                }
+                if !state.ext.custom_themes.is_empty() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("확장 테마:");
+                        let names: Vec<String> = state.ext.custom_themes.iter().map(|(n, _)| n.clone()).collect();
+                        for name in names {
+                            let active = state.config.custom_theme.as_deref() == Some(name.as_str());
+                            if ui.selectable_label(active, &name).clicked() {
+                                state.config.custom_theme = Some(name);
+                                state.theme_dirty = true;
+                                changed = true;
                             }
                         }
                     });
-            });
-
-        if let Some(selected) = chosen_font {
-            state.config.font_family = selected;
-            state.font_dirty = true;
-            changed = true;
-        }
-
-        // 실시간 글꼴 미리보기
-        ui.add_space(4.0);
-        ui.small(state.i18n.get("settings_font_preview"));
-        egui::Frame::NONE
-            .fill(bg)
-            .stroke(egui::Stroke::new(1.0, border))
-            .inner_margin(egui::Margin::same(8))
-            .show(ui, |ui| {
-                ui.label(
-                    RichText::new("가나다라마바사 ABCabc 0123 !@# SELECT * FROM users;")
-                        .monospace()
-                        .size(state.config.font_size.clamp(10.0, 24.0)),
-                );
-                ui.label(
-                    RichText::new("MDX 문서 모드 미리보기 — Markdown & Code Editor")
-                        .size((state.config.font_size * 0.95).clamp(10.0, 22.0)),
-                );
-            });
-
-        ui.separator();
-
-        // ── 3) 편집기 섹션 ──
-        ui.heading(state.i18n.get("settings_section_editor"));
-        if ui.checkbox(&mut state.config.show_line_numbers, "줄 번호 표시").changed() {
-            changed = true;
-        }
-        if ui.checkbox(&mut state.config.insert_spaces, "Tab 입력 시 공백 삽입").changed() {
-            changed = true;
-        }
-        ui.horizontal(|ui| {
-            ui.label("Tab 공백 개수:");
-            if ui
-                .add_enabled(
-                    state.config.insert_spaces,
-                    egui::DragValue::new(&mut state.config.tab_size)
-                        .range(MIN_TAB_SIZE..=MAX_TAB_SIZE)
-                        .speed(0.1)
-                        .suffix("개"),
-                )
-                .changed()
-            {
-                changed = true;
+                }
             }
-        });
-        if ui.checkbox(&mut state.config.word_wrap, "긴 줄 자동 줄 바꿈 (Word Wrap)").changed() {
-            changed = true;
-        }
-        if ui
-            .checkbox(&mut state.config.allow_remote_images, "Markdown 원격 이미지 허용")
-            .changed()
-        {
-            changed = true;
-        }
+            SettingsTab::Font => {
+                // 글꼴 탭은 선택, 검색, 미리보기 설정만 표시한다.
+                ui.heading(state.i18n.get("settings_section_font"));
+                let current_label = state
+                    .config
+                    .font_family
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| state.i18n.get("settings_font_system_default"))
+                    .to_string();
 
-        ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label(format!("{}:", state.i18n.get("settings_font_family")));
+                    ui.strong(current_label);
+                    if state.config.font_family.is_some()
+                        && ui.small_button(state.i18n.get("settings_font_system_default")).clicked()
+                    {
+                        state.config.font_family = None;
+                        state.font_dirty = true;
+                        changed = true;
+                    }
+                });
 
-        // ── 4) Git / MCP 섹션 ──
-        ui.heading(state.i18n.get("settings_section_git_mcp"));
-        if ui
-            .add(
-                egui::Slider::new(&mut state.config.git_auto_fetch_minutes, 0..=60)
-                    .text("Git 자동 Fetch 주기(분, 0=끔)"),
-            )
-            .changed()
-        {
-            changed = true;
-        }
-        if ui
-            .checkbox(&mut state.config.mcp_auto_launch, "MCP 요청 시 에디터 자동 실행")
-            .changed()
-        {
-            changed = true;
-        }
-        if ui
-            .checkbox(&mut state.config.mcp_confirm_destructive, "MCP 파괴적 커맨드 실행 전 확인")
-            .changed()
-        {
-            changed = true;
-        }
+                if ui
+                    .add(egui::Slider::new(&mut state.config.font_size, 10.0..=28.0).text("글꼴 크기"))
+                    .changed()
+                {
+                    state.theme_dirty = true;
+                    changed = true;
+                }
 
-        // ── 5) Windows 전용 .md 기본 프로그램 등록 섹션 (Phase 14.3) ──
-        #[cfg(windows)]
-        {
-            ui.separator();
-            draw_windows_md_association_section(ui, state);
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut state.settings_font_filter)
+                            .hint_text(state.i18n.get("settings_font_search_placeholder"))
+                            .desired_width(240.0),
+                    );
+                    if ui.button(state.i18n.get("settings_font_refresh")).clicked() {
+                        let bundled = bundled_fonts_dir();
+                        let user = state.paths.config_dir.join("fonts");
+                        state.available_fonts = Some(discover_available_fonts(bundled.as_deref(), Some(&user)));
+                    }
+                    let total = state.available_fonts.as_ref().map_or(0, Vec::len);
+                    ui.small(state.i18n.format("settings_font_count", &[("count", &total.to_string())]));
+                });
+
+                let filter = state.settings_font_filter.trim().to_lowercase();
+                let mut chosen_font: Option<Option<String>> = None;
+                let bg = to_color32(state.active_theme().ui.background);
+                let border = to_color32(state.active_theme().ui.border);
+
+                egui::Frame::NONE
+                    .fill(bg)
+                    .stroke(egui::Stroke::new(1.0, border))
+                    .inner_margin(egui::Margin::same(6))
+                    .show(ui, |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("settings_font_list")
+                            .max_height(150.0)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                let sys_label = state.i18n.get("settings_font_system_default");
+                                if filter.is_empty() || sys_label.to_lowercase().contains(&filter) {
+                                    let is_sys = state.config.font_family.is_none();
+                                    let prefix = if is_sys { "✓ " } else { "   " };
+                                    if ui
+                                        .add_sized(
+                                            [ui.available_width(), 22.0],
+                                            egui::Button::selectable(is_sys, ())
+                                                .left_text(format!("{prefix}{sys_label}")),
+                                        )
+                                        .clicked()
+                                    {
+                                        chosen_font = Some(None);
+                                    }
+                                }
+
+                                if let Some(list) = &state.available_fonts {
+                                    // 검색어와 일치하는 글꼴 후보만 렌더링
+                                    for cand in list {
+                                        if !filter.is_empty() && !cand.family.to_lowercase().contains(&filter) {
+                                            continue;
+                                        }
+                                        let active = state
+                                            .config
+                                            .font_family
+                                            .as_deref()
+                                            .is_some_and(|f| f.eq_ignore_ascii_case(&cand.family));
+                                        let prefix = if active { "✓ " } else { "   " };
+                                        if ui
+                                            .add_sized(
+                                                [ui.available_width(), 22.0],
+                                                egui::Button::selectable(active, ())
+                                                    .left_text(format!("{prefix}{}", cand.family)),
+                                            )
+                                            .clicked()
+                                        {
+                                            chosen_font = Some(Some(cand.family.clone()));
+                                        }
+                                    }
+                                }
+                            });
+                    });
+
+                if let Some(selected) = chosen_font {
+                    state.config.font_family = selected;
+                    state.font_dirty = true;
+                    changed = true;
+                }
+
+                // 실시간 글꼴 미리보기
+                ui.add_space(4.0);
+                ui.small(state.i18n.get("settings_font_preview"));
+                egui::Frame::NONE
+                    .fill(bg)
+                    .stroke(egui::Stroke::new(1.0, border))
+                    .inner_margin(egui::Margin::same(8))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new("가나다라마바사 ABCabc 0123 !@# SELECT * FROM users;")
+                                .monospace()
+                                .size(state.config.font_size.clamp(10.0, 24.0)),
+                        );
+                        ui.label(
+                            RichText::new("MDX 문서 모드 미리보기 — Markdown & Code Editor")
+                                .size((state.config.font_size * 0.95).clamp(10.0, 22.0)),
+                        );
+                    });
+            }
+            SettingsTab::Editor => {
+                // 편집기 탭은 입력과 표시 동작 설정만 표시한다.
+                ui.heading(state.i18n.get("settings_section_editor"));
+                if ui.checkbox(&mut state.config.show_line_numbers, "줄 번호 표시").changed() {
+                    changed = true;
+                }
+                if ui.checkbox(&mut state.config.insert_spaces, "Tab 입력 시 공백 삽입").changed() {
+                    changed = true;
+                }
+                ui.horizontal(|ui| {
+                    ui.label("Tab 공백 개수:");
+                    if ui
+                        .add_enabled(
+                            state.config.insert_spaces,
+                            egui::DragValue::new(&mut state.config.tab_size)
+                                .range(MIN_TAB_SIZE..=MAX_TAB_SIZE)
+                                .speed(0.1)
+                                .suffix("개"),
+                        )
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                });
+                if ui.checkbox(&mut state.config.word_wrap, "긴 줄 자동 줄 바꿈 (Word Wrap)").changed() {
+                    changed = true;
+                }
+                if ui
+                    .checkbox(&mut state.config.allow_remote_images, "Markdown 원격 이미지 허용")
+                    .changed()
+                {
+                    changed = true;
+                }
+            }
+            SettingsTab::GitMcp => {
+                // Git / MCP 탭은 외부 연동 및 자동 갱신 설정만 표시한다.
+                ui.heading(state.i18n.get("settings_section_git_mcp"));
+                if ui
+                    .add(
+                        egui::Slider::new(&mut state.config.git_auto_fetch_minutes, 0..=60)
+                            .text("Git 자동 Fetch 주기(분, 0=끔)"),
+                    )
+                    .changed()
+                {
+                    changed = true;
+                }
+                if ui
+                    .checkbox(&mut state.config.mcp_auto_launch, "MCP 요청 시 에디터 자동 실행")
+                    .changed()
+                {
+                    changed = true;
+                }
+                if ui
+                    .checkbox(&mut state.config.mcp_confirm_destructive, "MCP 파괴적 커맨드 실행 전 확인")
+                    .changed()
+                {
+                    changed = true;
+                }
+            }
+            SettingsTab::DefaultPrograms => {
+                // 기본 프로그램 탭은 각 OS 파일 연결 기능의 공용 진입점이다.
+                #[cfg(windows)]
+                draw_windows_md_association_section(ui, state);
+                #[cfg(not(windows))]
+                {
+                    ui.heading(state.i18n.get("settings_section_default_programs"));
+                    ui.label(state.i18n.get("settings_default_programs_unavailable"));
+                }
+            }
         }
     });
 
@@ -428,4 +462,34 @@ fn draw_windows_md_association_section(ui: &mut Ui, state: &mut AppState) {
             state.notify(err);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::draw_settings_body;
+    use crate::state::{AppState, SettingsTab};
+    use eframe::egui::{self, Pos2, RawInput, Rect, Vec2};
+
+    /// 설정 탭 5개를 차례로 한 프레임씩 그려 각 분기가 패닉 없이 동작하는지 확인한다.
+    #[test]
+    fn renders_every_settings_tab() {
+        let mut state = AppState::new(false);
+        let ctx = egui::Context::default();
+
+        for tab in [
+            SettingsTab::General,
+            SettingsTab::Font,
+            SettingsTab::Editor,
+            SettingsTab::GitMcp,
+            SettingsTab::DefaultPrograms,
+        ] {
+            state.settings_tab = tab;
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 500.0))),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| draw_settings_body(ui, &mut state));
+            output.textures_delta.clear();
+        }
+    }
 }

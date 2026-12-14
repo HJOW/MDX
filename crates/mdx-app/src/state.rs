@@ -40,6 +40,22 @@ pub enum SidebarTab {
     Extensions,
 }
 
+/// 설정 창의 상단 영역 탭 종류
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SettingsTab {
+    /// 일반 설정
+    #[default]
+    General,
+    /// 글꼴 설정
+    Font,
+    /// 편집기 설정
+    Editor,
+    /// Git 및 MCP 설정
+    GitMcp,
+    /// 파일 연결 및 기본 프로그램 설정
+    DefaultPrograms,
+}
+
 /// 지연 로딩 파일 트리 노드 (1.17)
 #[derive(Clone, Debug)]
 pub struct FileTreeNode {
@@ -197,6 +213,8 @@ pub struct AppState {
     pub settings_open: bool,
     /// 이미 열려 있는 별도 설정 창을 다시 호출했을 때 포커스를 주기 위한 플래그 (13.1)
     pub settings_focus_requested: bool,
+    /// 설정 창에서 마지막으로 선택한 탭 (17.3)
+    pub settings_tab: SettingsTab,
     /// 마지막으로 편집기 자동 포커스를 판단한 탭 ID. 활성 탭이 이 값과 다르면 새로 포커스를 준다 (16.3)
     pub editor_focused_tab: Option<u64>,
     /// 설정 창 글꼴 검색 입력어 (13.4)
@@ -308,6 +326,7 @@ impl AppState {
             command_palette_query: String::new(),
             settings_open: false,
             settings_focus_requested: false,
+            settings_tab: SettingsTab::General,
             editor_focused_tab: None,
             settings_font_filter: String::new(),
             available_fonts: None,

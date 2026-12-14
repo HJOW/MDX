@@ -18,6 +18,33 @@
 
 ---
 
+## 2026-12-14 — 설정 창 5개 탭 분리 (Phase 17.3)
+
+### 작업 내용
+1. 설정 창 상태에 현재 선택 탭(`SettingsTab`)을 추가하고 「일반」·「글꼴」·「편집기」·「Git·MCP」·「기본 프로그램」 5개 탭 UI를 구성했다.
+2. 기존 설정 항목의 동작과 즉시 TOML 저장 방식을 유지하면서, 선택한 탭의 영역만 렌더링하도록 설정 본문을 분리했다.
+3. Windows 의 기존 `.md` 파일 연결 등록 영역을 「기본 프로그램」 탭으로 이동했다. 같은 탭은 Linux 빌드에서도 표시하며, Linux 파일 연결 구현은 `17.5`에서 연결하도록 공용 진입점을 남겼다.
+4. 새 기본 프로그램 탭 라벨과 Linux 안내 문구의 한국어/영어 리소스를 추가하고, 5개 탭을 순서대로 렌더링하는 단위 테스트를 추가했다.
+
+### 변경 파일
+- `crates/mdx-app/src/{state.rs,settings_ui.rs}`
+- `assets/i18n/{ko.toml,en.toml}`
+- `PLAN.md`, `HISTORY.md`
+
+### 검증
+- `cargo test -p mdx-app`: 16개 통과, 실패 0 (`renders_every_settings_tab` 포함).
+- `cargo test -p mdx-core i18n`: 2개 통과, 실패 0.
+- `cargo clippy -p mdx-app --all-targets -- -D warnings`: 경고 0.
+- `cargo clippy -p mdx-app --all-targets --target x86_64-unknown-linux-gnu -- -D warnings`: 경고 0.
+- `git diff --check`: 오류 없음.
+
+### 인수인계 사항
+- `17.2` 는 이미지 생성이 필요한 사용자의 요청에 따라 건너뛰었으며 `PLAN.md` 에서 미완료로 유지했다.
+- 다음 연결 작업은 `17.4`/`17.5` 의 OS 별 등록 기능과 `17.6` 의 언어별 기본 프로그램 UI다.
+- Linux 타깃 검증을 위해 이 PC 의 `rustup` 에 `x86_64-unknown-linux-gnu` 표준 라이브러리를 설치했다.
+
+---
+
 ## 2026-12-14 — 열린 파일 탭 줄 전체 폭 확장 (Phase 17.1)
 
 ### 작업 내용
