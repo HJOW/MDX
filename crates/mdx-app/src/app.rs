@@ -533,12 +533,19 @@ impl eframe::App for MdxApp {
             self.draw_menu_bar(ui);
         });
 
-        // 2) 하단 상태 표시줄 (1.6)
+        // 2) 열린 파일 탭 줄 (사이드바 위까지 창 전체 폭 사용, 17.1)
+        egui::Panel::top("mdx_tabbar")
+            .frame(egui::Frame::NONE)
+            .show(ui, |ui| {
+                self.draw_tab_bar(ui);
+            });
+
+        // 3) 하단 상태 표시줄 (1.6)
         egui::Panel::bottom("mdx_statusbar").show(ui, |ui| {
             self.draw_status_bar(ui);
         });
 
-        // 3) 좌측 사이드바 (1.17 파일 트리 / 1.18 폴더 전체 검색)
+        // 4) 좌측 사이드바 (1.17 파일 트리 / 1.18 폴더 전체 검색)
         if self.state.sidebar_open {
             egui::Panel::left("mdx_sidebar")
                 .default_size(250.0)
@@ -548,11 +555,10 @@ impl eframe::App for MdxApp {
                 });
         }
 
-        // 4) 중앙 영역 (탭 바 + 배너 + 찾기/바꾸기 + 편집기)
+        // 5) 중앙 영역 (배너 + 찾기/바꾸기 + 편집기)
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(to_color32(self.state.active_theme().ui.background)))
             .show(ui, |ui| {
-                self.draw_tab_bar(ui);
                 self.draw_active_banner(ui);
                 if self.state.find_bar.open {
                     self.draw_find_bar(ui);
@@ -560,7 +566,7 @@ impl eframe::App for MdxApp {
                 self.draw_main_editor(ui);
             });
 
-        // 5) 팝업/모달 창
+        // 6) 팝업/모달 창
         self.draw_modals(&ctx);
 
         // `--measure-mem` 측정 모드 지원
@@ -735,6 +741,8 @@ impl MdxApp {
             .stroke(Stroke::new(1.0, border))
             .inner_margin(egui::Margin::symmetric(6, 4))
             .show(ui, |ui| {
+                // 탭 내용이 짧아도 배경과 테두리가 창 전체 폭을 차지하게 한다.
+                ui.set_min_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     for (idx, tab) in self.state.tabs.iter().enumerate() {
