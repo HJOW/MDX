@@ -215,7 +215,8 @@ fn draw_settings_body(ui: &mut Ui, state: &mut AppState) {
                             if ui
                                 .add_sized(
                                     [ui.available_width(), 22.0],
-                                    egui::Button::selectable(is_sys, format!("{prefix}{sys_label}")),
+                                    egui::Button::selectable(is_sys, ())
+                                        .left_text(format!("{prefix}{sys_label}")),
                                 )
                                 .clicked()
                             {
@@ -238,7 +239,8 @@ fn draw_settings_body(ui: &mut Ui, state: &mut AppState) {
                                 if ui
                                     .add_sized(
                                         [ui.available_width(), 22.0],
-                                        egui::Button::selectable(active, format!("{prefix}{}", cand.family)),
+                                        egui::Button::selectable(active, ())
+                                            .left_text(format!("{prefix}{}", cand.family)),
                                     )
                                     .clicked()
                                 {

@@ -1610,7 +1610,8 @@ impl MdxApp {
                                         if ui
                                             .add_sized(
                                                 [ui.available_width(), 24.0],
-                                                egui::Button::selectable(is_current, label),
+                                                egui::Button::selectable(is_current, ())
+                                                    .left_text(label),
                                             )
                                             .clicked()
                                         {
