@@ -30,6 +30,7 @@
 | 추가 2. 설정 창 별도 OS 창 분리 + 기본 글꼴 설정 기능 | Phase 13 | mdx-core(config), mdx-app(fonts, app) |
 | 추가 3. Windows 전용 `.md` 파일 기본 프로그램 등록 기능 | Phase 14 | mdx-app(platform/assoc), mdx-core(command) |
 | 추가 4. 문법 강조 프로그래밍 언어 SQL 지원 | Phase 15 | mdx-syntax, mdx-core(language), assets/syntaxes |
+| 추가 5. UI 목록 텍스트 정렬, Tab 공백 개수 설정, 비-Markdown 파일 즉시 편집 | Phase 16 | mdx-core(config), mdx-app(settings_ui, editor_widget, app) |
 
 ---
 
@@ -280,6 +281,11 @@ MDX/
 - [x] 15.1 Apache License 2.0 자체 작성 `assets/syntaxes/sql.sublime-syntax` 추가 (표준 ANSI SQL 및 PostgreSQL/MySQL/SQLite/T-SQL/PL/SQL 주요 키워드, 내장 함수, 자료형, 연산자, `--`/`/* */`/`#` 주석, `'...'`/`"..."`/`` `...` ``/`[...]`/`$$...$$` 문자열·식별자, `@`/`:`/`$` 바인드 변수)
 - [x] 15.2 `mdx-syntax` 의 `EXTRA_SYNTAXES` 에 `sql` 및 Markdown 코드 블록 별칭(`postgres`, `postgresql`, `mysql`, `mariadb`, `sqlite`, `tsql`, `plsql`) 등록(거대 기본 문법 세트 비초기화 경량 지연 컴파일), `mdx-core::language` 의 SQL 확장자 점검·보강
 - [x] 15.3 SQL 문법 강조(복합 쿼리, 다중 줄 주석/문자열 체크포인트 무효화, Markdown 문서 모드 SQL 코드 블록) 단위 테스트 추가 및 문서(`README.md`, `docs/USER_GUIDE.md`) 갱신 — 프로그래밍 언어 선택 창 UI 점검·개선(검색/정렬/현재 언어 표시/확장자 힌트/키보드 조작) 포함
+
+### Phase 16 — UI 목록 정렬, Tab 공백 개수 설정 및 비-Markdown 즉시 편집
+- [ ] 16.1 프로그래밍 언어 선택 창의 언어 목록 컨트롤과 설정 화면의 글꼴 목록 컨트롤에서 각 선택 항목의 텍스트를 모두 좌측 정렬
+- [ ] 16.2 설정 화면의 「Tab 입력 시 공백 삽입」 기능에서 Tab 기호 대신 삽입할 공백 개수를 입력받고, 설정 저장·복원 및 실제 Tab 입력 동작에 반영
+- [ ] 16.3 Markdown(`.md`) 이외의 모든 파일은 열리는 즉시 텍스트 편집 가능하도록 파일 열기 및 편집기 모드 전환 동작 개선 (Markdown 파일의 기존 「문서 / 텍스트」 모드 동작은 유지)
 
 ---
 
