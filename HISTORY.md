@@ -18,6 +18,35 @@
 
 ---
 
+## 2026-12-14 — 파일 툴바 및 Material Icons 적용 (Phase 17.2)
+
+### 작업 내용
+1. 메뉴 바로 아래 전체 폭의 파일 툴바를 추가하고 「새 파일」·「저장」·「다른 이름으로 저장」·「불러오기」 순서로 버튼을 배치했다. 높이는 메뉴 줄과 동일한 본문 글꼴 높이 기준으로 계산한다.
+2. 기존 `file.new` / `file.save` / `file.saveAs` / `file.open` 커맨드를 재사용하고, 각 버튼에 명령 이름과 단축키를 포함한 툴팁을 추가했다.
+3. `assets/images/note_add_*.svg`, `folder_open_*.svg`, `save_*.svg`, `save_as_*.svg` 를 바이너리에 포함해 `resvg` 로 1회 래스터화한 뒤 텍스처를 캐싱했다. 아이콘 색상은 현재 테마의 글자색을 따라 밝은/어두운 테마 모두에서 식별 가능하도록 했다.
+4. 아이콘 파싱 실패 시 사용자에게 오류를 알리고 기존 동작을 수행하는 문자 버튼으로 폴백하도록 했다.
+5. Google Material Icons 의 Apache License 2.0 출처·사용 파일·사용 위치를 `THIRD_PARTY_NOTICES.md` 에 추가하고 `scripts/gen_notices.ps1` 에도 반영해 고지가 자동 생성 때 유지되도록 했다.
+
+### 변경 파일
+- `crates/mdx-app/src/app.rs`, `crates/mdx-app/Cargo.toml`, `Cargo.lock`
+- `THIRD_PARTY_NOTICES.md`, `scripts/gen_notices.ps1`
+- `PLAN.md`, `HISTORY.md`
+
+### 검증
+- `cargo test -p mdx-app`: 17개 통과, 실패 0 (`renders_all_toolbar_svg_assets` 포함).
+- `cargo clippy -p mdx-app --all-targets -- -D warnings`: 경고 0.
+- `cargo clippy -p mdx-app --all-targets --target x86_64-unknown-linux-gnu -- -D warnings`: 경고 0.
+- `cargo run -p mdx-launcher -- --measure-mem 0.75`: GUI 정상 기동·종료, `renderer=glow`, `private_mb=61.69`, `working_set_mb=116.36`.
+- `scripts/gen_notices.ps1`: 520개 크레이트와 Material Icons 고지를 포함해 문서 재생성 성공.
+- `git diff --check`: 오류 없음.
+
+### 인수인계 사항
+- 툴바 아이콘은 외부 배포 파일 경로를 읽지 않고 빌드 결과에 포함되므로, 배포 스크립트에 `assets/images` 폴더를 별도로 복사할 필요는 없다.
+- SVG는 원본 색상 `#e3e3e3` 으로 래스터화하되 egui 버튼의 텍스트 색상 틴트를 적용하므로 테마 전환에 따라 재래스터화하지 않는다.
+- 다음 미완료 Phase 17 작업은 `17.4`(공통/Windows 기본 프로그램 등록 규칙)부터다.
+
+---
+
 ## 2026-12-14 — 설정 창 5개 탭 분리 (Phase 17.3)
 
 ### 작업 내용

@@ -2090,6 +2090,7 @@ dependencies = [
  "mdx-print",
  "mdx-syntax",
  "notify",
+ "resvg",
  "rfd",
  "serde_json",
 ]

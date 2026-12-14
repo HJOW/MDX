@@ -17,6 +17,7 @@ eframe.workspace = true
 egui.workspace = true
 image.workspace = true
 notify.workspace = true
+resvg.workspace = true
 rfd.workspace = true
 serde_json.workspace = true
 mdx-core.workspace = true

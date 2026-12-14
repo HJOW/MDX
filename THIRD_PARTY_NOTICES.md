@@ -36,6 +36,19 @@ SOFTWARE.
 
 ---
 
+## Google Material Icons (툴바 아이콘)
+
+- 출처: https://github.com/google/material-design-icons
+- 라이선스: Apache License 2.0
+- 사용 파일: `assets/images/note_add_*.svg`, `folder_open_*.svg`, `save_*.svg`, `save_as_*.svg`
+- 사용 위치: 상단 파일 툴바의 새 파일, 저장, 다른 이름으로 저장, 불러오기 버튼
+
+Copyright (c) Google LLC
+
+Apache License 2.0 전문은 프로젝트 루트의 LICENSE 를 참고한다.
+
+---
+
 ## Rust 크레이트 의존성 (520개)
 
 | 크레이트 | 버전 | 라이선스 | 저장소 |

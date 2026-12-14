@@ -5,7 +5,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use egui::{Color32, Key, RichText, Stroke, Ui};
+use egui::{Color32, ColorImage, Key, RichText, Stroke, TextureHandle, TextureOptions, Ui};
 use mdx_core::buffer::{Position, Selection, TextBuffer};
 use mdx_core::command::{CommandRegistry, ids};
 use mdx_core::encoding::{self, Charset};
@@ -24,6 +24,40 @@ use crate::print_bridge::{PrintPreviewState, build_print_pages, show_print_previ
 use crate::state::{
     AppState, EncodingPickerMode, FileTreeNode, McpConfirmRequest, PendingModal, SidebarTab, build_command_registry,
 };
+
+/// 파일 툴바 아이콘의 래스터 크기 (고해상도 화면에서도 선명도 유지)
+const TOOLBAR_ICON_RASTER_SIZE: u32 = 48;
+
+/// 파일 툴바에 사용할 Google Material Icons SVG
+const TOOLBAR_NEW_SVG: &str =
+    include_str!("../../../assets/images/note_add_24dp_E3E3E3_FILL0_wght400_GRAD0_opsz24.svg");
+const TOOLBAR_SAVE_SVG: &str =
+    include_str!("../../../assets/images/save_24dp_E3E3E3_FILL0_wght400_GRAD0_opsz24.svg");
+const TOOLBAR_SAVE_AS_SVG: &str =
+    include_str!("../../../assets/images/save_as_24dp_E3E3E3_FILL0_wght400_GRAD0_opsz24.svg");
+const TOOLBAR_OPEN_SVG: &str =
+    include_str!("../../../assets/images/folder_open_24dp_E3E3E3_FILL0_wght400_GRAD0_opsz24.svg");
+
+/// 파일 툴바에 한 번만 로드하는 아이콘 텍스처 묶음
+#[derive(Clone)]
+struct ToolbarIconSet {
+    new: TextureHandle,
+    save: TextureHandle,
+    save_as: TextureHandle,
+    open: TextureHandle,
+}
+
+impl ToolbarIconSet {
+    /// 제공된 SVG 를 egui 텍스처로 변환한다.
+    fn load(ctx: &egui::Context) -> Result<Self, String> {
+        Ok(Self {
+            new: load_toolbar_icon_texture(ctx, "toolbar_new", TOOLBAR_NEW_SVG)?,
+            save: load_toolbar_icon_texture(ctx, "toolbar_save", TOOLBAR_SAVE_SVG)?,
+            save_as: load_toolbar_icon_texture(ctx, "toolbar_save_as", TOOLBAR_SAVE_AS_SVG)?,
+            open: load_toolbar_icon_texture(ctx, "toolbar_open", TOOLBAR_OPEN_SVG)?,
+        })
+    }
+}
 
 /// IPC 를 통해 기존 창에 전달되는 이벤트
 pub enum IpcUiEvent {
@@ -65,6 +99,10 @@ pub struct MdxApp {
     measured_printed: bool,
     renderer_name: &'static str,
     print_preview: PrintPreviewState,
+    /// 메뉴 아래 파일 툴바 아이콘 텍스처 (첫 렌더링 시 1회 로드)
+    toolbar_icons: Option<ToolbarIconSet>,
+    /// SVG 로딩 실패 시 매 프레임 반복 알림/파싱하지 않도록 하는 플래그
+    toolbar_icons_attempted: bool,
 }
 
 impl MdxApp {
@@ -141,6 +179,8 @@ impl MdxApp {
             measured_printed: false,
             renderer_name,
             print_preview: PrintPreviewState::default(),
+            toolbar_icons: None,
+            toolbar_icons_attempted: false,
         };
         app.sync_watched_files();
         crate::git_ui::refresh_git_repo(&mut app.state);
@@ -528,24 +568,37 @@ impl eframe::App for MdxApp {
 
         self.handle_global_shortcuts(&ctx);
 
-        // 1) 상단 메뉴 바
-        egui::Panel::top("mdx_menubar").show(ui, |ui| {
-            self.draw_menu_bar(ui);
-        });
+        // 메뉴와 파일 툴바는 글꼴 크기가 바뀌어도 같은 높이를 유지한다.
+        let top_bar_height = (ui.text_style_height(&egui::TextStyle::Body) + 8.0)
+            .max(ui.spacing().interact_size.y + 4.0);
 
-        // 2) 열린 파일 탭 줄 (사이드바 위까지 창 전체 폭 사용, 17.1)
+        // 1) 상단 메뉴 바
+        egui::Panel::top("mdx_menubar")
+            .exact_size(top_bar_height)
+            .show(ui, |ui| {
+                self.draw_menu_bar(ui);
+            });
+
+        // 2) 파일 툴바 (메뉴 바로 아래 전체 폭, 17.2)
+        egui::Panel::top("mdx_file_toolbar")
+            .exact_size(top_bar_height)
+            .show(ui, |ui| {
+                self.draw_file_toolbar(ui);
+            });
+
+        // 3) 열린 파일 탭 줄 (사이드바 위까지 창 전체 폭 사용, 17.1)
         egui::Panel::top("mdx_tabbar")
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {
                 self.draw_tab_bar(ui);
             });
 
-        // 3) 하단 상태 표시줄 (1.6)
+        // 4) 하단 상태 표시줄 (1.6)
         egui::Panel::bottom("mdx_statusbar").show(ui, |ui| {
             self.draw_status_bar(ui);
         });
 
-        // 4) 좌측 사이드바 (1.17 파일 트리 / 1.18 폴더 전체 검색)
+        // 5) 좌측 사이드바 (1.17 파일 트리 / 1.18 폴더 전체 검색)
         if self.state.sidebar_open {
             egui::Panel::left("mdx_sidebar")
                 .default_size(250.0)
@@ -555,7 +608,7 @@ impl eframe::App for MdxApp {
                 });
         }
 
-        // 5) 중앙 영역 (배너 + 찾기/바꾸기 + 편집기)
+        // 6) 중앙 영역 (배너 + 찾기/바꾸기 + 편집기)
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(to_color32(self.state.active_theme().ui.background)))
             .show(ui, |ui| {
@@ -566,7 +619,7 @@ impl eframe::App for MdxApp {
                 self.draw_main_editor(ui);
             });
 
-        // 6) 팝업/모달 창
+        // 7) 팝업/모달 창
         self.draw_modals(&ctx);
 
         // `--measure-mem` 측정 모드 지원
@@ -720,6 +773,62 @@ impl MdxApp {
 
         if let Some((id, args)) = cmd_to_run {
             self.run_command(id, args);
+        }
+    }
+
+    /// 메뉴 아래 파일 명령 툴바를 그린다. (새 파일 / 저장 / 다른 이름으로 저장 / 불러오기)
+    fn draw_file_toolbar(&mut self, ui: &mut Ui) {
+        if !self.toolbar_icons_attempted {
+            self.toolbar_icons_attempted = true;
+            match ToolbarIconSet::load(ui.ctx()) {
+                Ok(icons) => self.toolbar_icons = Some(icons),
+                Err(err) => self.state.notify(format!("파일 툴바 아이콘 로드 실패: {err}")),
+            }
+        }
+
+        let icons = self.toolbar_icons.clone();
+        let i18n = self.state.i18n.clone();
+        let mut command = None;
+
+        // 버튼 순서는 PLAN.md 17.2와 일치시키고, 기존 파일 명령을 직접 재사용한다.
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            if toolbar_button(
+                ui,
+                icons.as_ref().map(|v| &v.new),
+                "＋",
+                &format!("{} (Ctrl+N)", i18n.get("cmd_file_new")),
+            ) {
+                command = Some(ids::FILE_NEW);
+            }
+            if toolbar_button(
+                ui,
+                icons.as_ref().map(|v| &v.save),
+                "S",
+                &format!("{} (Ctrl+S)", i18n.get("cmd_file_save")),
+            ) {
+                command = Some(ids::FILE_SAVE);
+            }
+            if toolbar_button(
+                ui,
+                icons.as_ref().map(|v| &v.save_as),
+                "A",
+                &format!("{} (Ctrl+Shift+S)", i18n.get("cmd_file_save_as")),
+            ) {
+                command = Some(ids::FILE_SAVE_AS);
+            }
+            if toolbar_button(
+                ui,
+                icons.as_ref().map(|v| &v.open),
+                "O",
+                &format!("{} (Ctrl+O)", i18n.get("cmd_file_open")),
+            ) {
+                command = Some(ids::FILE_OPEN);
+            }
+        });
+
+        if let Some(id) = command {
+            self.run_command(id, json!({}));
         }
     }
 
@@ -1732,6 +1841,75 @@ fn draw_tree_node(ui: &mut Ui, node: &mut FileTreeNode, open_file: &mut Option<P
     }
 }
 
+/// SVG 아이콘을 고정 크기로 래스터화해 egui 텍스처에 적재한다.
+fn load_toolbar_icon_texture(
+    ctx: &egui::Context,
+    name: &str,
+    svg: &str,
+) -> Result<TextureHandle, String> {
+    let image = rasterize_toolbar_icon(svg)?;
+    Ok(ctx.load_texture(name, image, TextureOptions::LINEAR))
+}
+
+/// 단색 Material Icons SVG 를 비선형 RGBA 픽셀로 변환한다.
+fn rasterize_toolbar_icon(svg: &str) -> Result<ColorImage, String> {
+    use resvg::{tiny_skia, usvg};
+
+    let tree = usvg::Tree::from_str(svg, &usvg::Options::default())
+        .map_err(|err| format!("SVG 파싱 실패: {err}"))?;
+    let source_size = tree.size();
+    let scale_x = TOOLBAR_ICON_RASTER_SIZE as f32 / source_size.width().max(1.0);
+    let scale_y = TOOLBAR_ICON_RASTER_SIZE as f32 / source_size.height().max(1.0);
+    let mut pixmap = tiny_skia::Pixmap::new(TOOLBAR_ICON_RASTER_SIZE, TOOLBAR_ICON_RASTER_SIZE)
+        .ok_or_else(|| "아이콘 픽스맵 할당 실패".to_string())?;
+    resvg::render(
+        &tree,
+        tiny_skia::Transform::from_scale(scale_x, scale_y),
+        &mut pixmap.as_mut(),
+    );
+
+    // tiny-skia 의 premultiplied alpha 를 egui 의 비선형 RGBA 로 복원한다.
+    let mut rgba = pixmap.take();
+    for pixel in rgba.as_chunks_mut::<4>().0 {
+        let alpha = pixel[3];
+        if alpha > 0 && alpha < 255 {
+            let alpha_unit = alpha as f32 / 255.0;
+            pixel[0] = ((pixel[0] as f32 / alpha_unit).round().min(255.0)) as u8;
+            pixel[1] = ((pixel[1] as f32 / alpha_unit).round().min(255.0)) as u8;
+            pixel[2] = ((pixel[2] as f32 / alpha_unit).round().min(255.0)) as u8;
+        }
+    }
+
+    Ok(ColorImage::from_rgba_unmultiplied(
+        [
+            TOOLBAR_ICON_RASTER_SIZE as usize,
+            TOOLBAR_ICON_RASTER_SIZE as usize,
+        ],
+        &rgba,
+    ))
+}
+
+/// 단일 파일 명령 아이콘 버튼을 그리고, 테마 글자색으로 아이콘을 틴트한다.
+fn toolbar_button(
+    ui: &mut Ui,
+    icon: Option<&TextureHandle>,
+    fallback: &str,
+    tooltip: &str,
+) -> bool {
+    let button = if let Some(texture) = icon {
+        egui::Button::image(
+            egui::Image::new(texture)
+                .fit_to_exact_size(egui::Vec2::splat(ui.text_style_height(&egui::TextStyle::Body))),
+        )
+        .image_tint_follows_text_color(true)
+    } else {
+        egui::Button::new(fallback)
+    };
+    ui.add(button.min_size(egui::Vec2::new(28.0, ui.spacing().interact_size.y)))
+        .on_hover_text(tooltip)
+        .clicked()
+}
+
 /// IPC 요청을 UI 스레드로 전달하고 응답을 기다린다.
 fn handle_ipc_request(
     tx: &mpsc::Sender<IpcUiEvent>,
@@ -1824,6 +2002,26 @@ fn handle_ipc_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn renders_all_toolbar_svg_assets() {
+        for svg in [
+            TOOLBAR_NEW_SVG,
+            TOOLBAR_SAVE_SVG,
+            TOOLBAR_SAVE_AS_SVG,
+            TOOLBAR_OPEN_SVG,
+        ] {
+            let image = rasterize_toolbar_icon(svg).unwrap();
+            assert_eq!(
+                image.resolution(),
+                [
+                    TOOLBAR_ICON_RASTER_SIZE as usize,
+                    TOOLBAR_ICON_RASTER_SIZE as usize
+                ]
+            );
+            assert!(image.pixels().iter().any(|pixel| pixel.a() > 0));
+        }
+    }
 
     #[test]
     fn language_picker_sorts_plain_first_and_filters_by_name_id_and_extension() {
