@@ -130,6 +130,32 @@ fn draw_settings_body(ui: &mut Ui, state: &mut AppState) {
                 ui.small(format!("설정 파일: {}", state.paths.config_file.display()));
                 ui.add_space(6.0);
 
+                let old_memo_enabled = state.config.memo_enabled;
+                if ui
+                    .checkbox(&mut state.config.memo_enabled, state.i18n.get("settings_memo_enabled"))
+                    .changed()
+                {
+                    let enabled = state.config.memo_enabled;
+                    state.config.memo_enabled = old_memo_enabled;
+                    match state.set_memo_enabled(enabled) {
+                        Ok((count, warnings)) => {
+                            if count > 0 {
+                                state.notify(state.i18n.format("memo_restored", &[("count", &count.to_string())]));
+                            }
+                            if !warnings.is_empty() {
+                                state.notify(format!("{} {}", state.i18n.get("memo_restore_warning"), warnings.join(" | ")));
+                            }
+                        }
+                        Err(error) => {
+                            state.notify(state.i18n.format("memo_setting_failed", &[("error", &error)]));
+                        }
+                    }
+                }
+                ui.small(state.i18n.format(
+                    "settings_memo_path",
+                    &[("path", &crate::recovery::recovery_dir(&state.paths).display().to_string())],
+                ));
+
                 ui.horizontal(|ui| {
                     ui.label("UI 언어:");
                     if ui

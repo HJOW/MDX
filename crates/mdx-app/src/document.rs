@@ -4,6 +4,7 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
 use mdx_core::buffer::{BufferError, PieceTable, Position, Selection, TextBuffer};
@@ -21,6 +22,9 @@ use mdx_markdown::{ViewMode, initial_view_mode, supports_document_mode};
 use mdx_syntax::{DocumentHighlighter, SyntaxEngine};
 
 use crate::markdown_view::MarkdownCache;
+
+/// 동시에 같은 대상 파일을 교체할 때도 임시 파일 이름이 겹치지 않게 하는 원자 카운터.
+static NEXT_ATOMIC_WRITE_ID: AtomicU64 = AtomicU64::new(1);
 
 /// 문서 상단에 표시할 알림 배너
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,6 +63,8 @@ pub struct DocumentTab {
     pub id: u64,
     /// 연결된 파일 경로 (새 파일이면 None)
     pub path: Option<PathBuf>,
+    /// 종료 시 메모 복원본을 식별하는 안정 ID. 이미 저장한 파일은 None 으로 전환한다 (18.3).
+    pub recovery_id: Option<String>,
     /// 탭 표시 이름
     pub title: String,
     /// 피스 테이블 텍스트 버퍼
@@ -128,6 +134,7 @@ impl DocumentTab {
         DocumentTab {
             id,
             path: None,
+            recovery_id: None,
             title,
             buffer,
             charset: Charset::Utf8,
@@ -207,6 +214,7 @@ impl DocumentTab {
         Ok(DocumentTab {
             id,
             path: Some(path),
+            recovery_id: None,
             title,
             buffer,
             charset,
@@ -298,6 +306,7 @@ impl DocumentTab {
         Ok(DocumentTab {
             id,
             path: Some(path),
+            recovery_id: None,
             title,
             buffer,
             charset,
@@ -706,7 +715,11 @@ pub fn atomic_write_bytes(target: &Path, bytes: &[u8]) -> Result<(), String> {
         std::fs::create_dir_all(parent).map_err(|e| format!("폴더 생성 실패: {e}"))?;
     }
     let file_name = target.file_name().and_then(|n| n.to_str()).unwrap_or("mdx");
-    let tmp = target.with_file_name(format!(".{file_name}.mdx-tmp-{}", std::process::id()));
+    let write_id = NEXT_ATOMIC_WRITE_ID.fetch_add(1, Ordering::Relaxed);
+    let tmp = target.with_file_name(format!(
+        ".{file_name}.mdx-tmp-{}-{write_id}",
+        std::process::id()
+    ));
     {
         let f = File::create(&tmp).map_err(|e| format!("임시 파일 생성 실패: {e}"))?;
         let mut w = BufWriter::new(f);
@@ -714,15 +727,12 @@ pub fn atomic_write_bytes(target: &Path, bytes: &[u8]) -> Result<(), String> {
         w.flush().map_err(|e| format!("임시 파일 플러시 실패: {e}"))?;
         w.get_ref().sync_all().map_err(|e| format!("디스크 동기화 실패: {e}"))?;
     }
-    // Windows 에서는 대상 파일이 존재할 때 rename 이 실패할 수 있으므로 교체/삭제 폴백
+    // Windows 에서는 MoveFileExW 로 기존 파일을 유지한 채 같은 볼륨에서 원자적으로 교체한다.
     #[cfg(windows)]
     {
-        if std::fs::rename(&tmp, target).is_err() {
-            let _ = std::fs::remove_file(target);
-            if let Err(e) = std::fs::rename(&tmp, target) {
-                let _ = std::fs::remove_file(&tmp);
-                return Err(format!("파일 교체 실패: {e}"));
-            }
+        if let Err(e) = replace_file_windows(&tmp, target) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("파일 교체 실패: {e}"));
         }
     }
     #[cfg(not(windows))]
@@ -731,6 +741,35 @@ pub fn atomic_write_bytes(target: &Path, bytes: &[u8]) -> Result<(), String> {
             let _ = std::fs::remove_file(&tmp);
             return Err(format!("파일 교체 실패: {e}"));
         }
+    }
+    Ok(())
+}
+
+/// Windows 에서 임시 파일을 대상 파일로 대체하고 캐시를 디스크까지 플러시한다.
+#[cfg(windows)]
+fn replace_file_windows(source: &Path, target: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+
+    const MOVEFILE_REPLACE_EXISTING: u32 = 0x0000_0001;
+    const MOVEFILE_WRITE_THROUGH: u32 = 0x0000_0008;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MoveFileExW(existing: *const u16, replacement: *const u16, flags: u32) -> i32;
+    }
+
+    let source_wide: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
+    let target_wide: Vec<u16> = target.as_os_str().encode_wide().chain(Some(0)).collect();
+    // 유효한 NUL 종료 UTF-16 경로와 같은 볼륨 이동이므로 Win32 호출은 안전하다.
+    let ok = unsafe {
+        MoveFileExW(
+            source_wide.as_ptr(),
+            target_wide.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if ok == 0 {
+        return Err(std::io::Error::last_os_error());
     }
     Ok(())
 }

@@ -132,12 +132,14 @@ impl FileTreeNode {
 }
 
 /// UI 대화상자 요청 (커맨드가 UI 다이얼로그를 열어야 할 때 사용)
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PendingModal {
     /// 저장 확인 후 탭 닫기 (탭 ID)
     CloseTab(u64),
     /// 저장 확인 후 앱 종료
     Quit,
+    /// 메모 복원본 저장 실패로 종료를 진행할 수 없는 상태
+    RecoveryFailure { error: String },
     /// 캐릭터셋 지정 저장 확인 다이얼로그 (탭 ID, 대상 캐릭터셋, 문제 위치)
     LossySave {
         tab_id: u64,
@@ -577,7 +579,7 @@ impl AppState {
         let id = self.next_tab_id;
         self.next_tab_id += 1;
         let title = self.i18n.get("tab_untitled").to_string();
-        let tab = DocumentTab::new_empty(
+        let mut tab = DocumentTab::new_empty(
             id,
             title,
             self.undo_budget.clone(),
@@ -585,6 +587,7 @@ impl AppState {
             &self.syntax_engine,
             self.highlight_budget.clone(),
         );
+        tab.recovery_id = Some(crate::recovery::new_recovery_id(id));
         self.tabs.push(tab);
         self.active_tab = self.tabs.len() - 1;
         self.active_tab
@@ -634,6 +637,98 @@ impl AppState {
             self.git.gutter_cache_key = None;
         }
         Ok(())
+    }
+
+    /// 사용 가능한 메모 복원본을 문서 탭으로 로드한다. 읽을 수 없는 파일은 경고 목록으로 돌려준다.
+    pub fn restore_memos(&mut self) -> Result<(usize, Vec<String>), String> {
+        if !self.config.memo_enabled {
+            return Ok((0, Vec::new()));
+        }
+        let (memos, mut warnings) = crate::recovery::load_memos(&self.paths)?;
+        let mut replace_blank = self.tabs.len() == 1
+            && self.tabs[0].path.is_none()
+            && self.tabs[0].buffer.len_bytes() == 0
+            && !self.tabs[0].buffer.is_dirty();
+        // 곧 교체할 시작용 빈 탭 ID 는 디스크 복원본과 충돌 판정하지 않는다.
+        let existing_ids: std::collections::HashSet<_> = self
+            .tabs
+            .iter()
+            .filter_map(|tab| tab.recovery_id.as_deref())
+            .filter(|_| !replace_blank)
+            .map(str::to_string)
+            .collect();
+        let mut restored_ids = Vec::new();
+        let mut active_restored: Option<usize> = None;
+
+        // 복원 순서대로 탭을 만들고 각 문서의 원래 커서·인코딩·언어 설정을 되살린다.
+        for memo in memos {
+            if existing_ids.contains(&memo.id)
+                || restored_ids.iter().any(|id: &String| id == &memo.id)
+            {
+                warnings.push(format!("이미 열린 메모 복원본을 건너뜀: {}", memo.id));
+                continue;
+            }
+            let id = self.next_tab_id;
+            self.next_tab_id += 1;
+            let title = memo.title.clone();
+            let mut tab = DocumentTab::new_empty(
+                id,
+                title,
+                self.undo_budget.clone(),
+                self.doc_budget.clone(),
+                &self.syntax_engine,
+                self.highlight_budget.clone(),
+            );
+            tab.recovery_id = Some(memo.id.clone());
+            tab.charset = memo.charset;
+            tab.line_ending = memo.line_ending;
+            tab.manual_language = memo.manual_language;
+            if let Some(language) = language::language_by_id(&memo.language) {
+                tab.language = language;
+                tab.highlighter.set_language(&self.syntax_engine, language.id);
+            } else if memo.manual_language {
+                warnings.push(format!("{}: 알 수 없는 언어 {} (Plain Text 로 복원)", memo.id, memo.language));
+            }
+            tab.buffer.insert(0, &memo.text).map_err(|e| e.to_string())?;
+            tab.selection = memo.selection;
+            tab.clamp_selection();
+            tab.highlighter.invalidate_from(0);
+            tab.original_file_size = memo.text.len() as u64;
+            restored_ids.push(memo.id);
+            if replace_blank && self.tabs.len() == 1 {
+                self.tabs[0] = tab;
+                replace_blank = false;
+            } else {
+                self.tabs.push(tab);
+            }
+            if memo.active {
+                active_restored = Some(self.tabs.len() - 1);
+            }
+        }
+        if let Some(index) = active_restored {
+            self.active_tab = index.min(self.tabs.len().saturating_sub(1));
+        } else if !restored_ids.is_empty() {
+            self.active_tab = self.tabs.len().saturating_sub(1);
+        }
+        self.editor_focused_tab = None;
+        Ok((restored_ids.len(), warnings))
+    }
+
+    /// 메모 기능 설정을 저장하고, 켤 때 기존 복원본을 즉시 불러오거나 끌 때 현재 복원본을 정리한다.
+    pub fn set_memo_enabled(&mut self, enabled: bool) -> Result<(usize, Vec<String>), String> {
+        if self.config.memo_enabled == enabled {
+            return Ok((0, Vec::new()));
+        }
+        let mut next = self.config.clone();
+        next.memo_enabled = enabled;
+        next.save(&self.paths.config_file)?;
+        self.config = next;
+        if enabled {
+            self.restore_memos()
+        } else {
+            crate::recovery::clear_memos(&self.paths)?;
+            Ok((0, Vec::new()))
+        }
     }
 
     /// 이번 프레임에 편집기에 자동 포커스를 줄지 판단하고 기록한다. (16.3)
@@ -688,6 +783,11 @@ impl AppState {
             return Ok(false);
         }
         tab.save_to(path, charset, allow_lossy)?;
+        let recovery_id = self.tabs[idx].recovery_id.clone();
+        if let Some(recovery_id) = recovery_id.as_deref() {
+            crate::recovery::delete_memo(&self.paths, recovery_id)?;
+            self.tabs[idx].recovery_id = None;
+        }
         self.git.gutter_cache_key = None;
         self.git.pending_refresh_at = Some(Instant::now());
         self.notify(format!("저장 완료: {}", path.display()));
@@ -695,24 +795,46 @@ impl AppState {
     }
 
     /// 탭 닫기 시도 (저장 안 된 변경이 있으면 확인 모달)
-    pub fn try_close_tab(&mut self, idx: usize) {
-        let Some(tab) = self.tabs.get(idx) else { return };
+    pub fn try_close_tab(&mut self, idx: usize) -> Result<(), String> {
+        let Some(tab) = self.tabs.get(idx) else { return Ok(()) };
         if tab.buffer.is_dirty() {
             self.pending_modal = Some(PendingModal::CloseTab(tab.id));
         } else {
-            self.force_close_tab_by_id(tab.id);
+            self.force_close_tab_by_id(tab.id)?;
         }
+        Ok(())
     }
 
     /// 탭 ID 로 강제 닫기
-    pub fn force_close_tab_by_id(&mut self, tab_id: u64) {
+    pub fn force_close_tab_by_id(&mut self, tab_id: u64) -> Result<(), String> {
         if let Some(pos) = self.tabs.iter().position(|t| t.id == tab_id) {
+            if let Some(recovery_id) = self.tabs[pos].recovery_id.as_deref() {
+                crate::recovery::delete_memo(&self.paths, recovery_id)?;
+            }
             self.tabs.remove(pos);
             if self.tabs.is_empty() {
                 self.new_untitled_tab();
             } else if self.active_tab >= self.tabs.len() {
                 self.active_tab = self.tabs.len() - 1;
             }
+        }
+        Ok(())
+    }
+
+    /// 미저장 새 메모가 아닌 변경 문서가 있어 종료 전 일반 저장 확인이 필요한지 판단한다.
+    pub fn needs_save_prompt_on_quit(&self) -> bool {
+        self.tabs.iter().any(|tab| {
+            tab.buffer.is_dirty()
+                && !(self.config.memo_enabled && tab.path.is_none())
+        })
+    }
+
+    /// 정상 종료 전에 내용이 있는 미저장 새 문서를 모두 보존하고 오래된 복원본을 정리한다.
+    pub fn persist_memos_for_exit(&self) -> Result<usize, String> {
+        if self.config.memo_enabled {
+            crate::recovery::persist_memos(&self.paths, &self.tabs, self.active_tab)
+        } else {
+            Ok(0)
         }
     }
 
@@ -1106,7 +1228,7 @@ pub fn build_command_registry() -> CommandRegistry<AppState> {
             .kind(CommandKind::Mutating)
             .keybinding("Ctrl+W"),
         |s, _| {
-            s.try_close_tab(s.active_tab);
+            s.try_close_tab(s.active_tab).map_err(CommandError::Failed)?;
             Ok(json!({ "ok": true }))
         },
     )

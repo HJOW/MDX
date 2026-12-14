@@ -77,6 +77,8 @@ pub struct AppConfig {
     pub mcp_auto_launch: bool,
     /// MCP 파괴적 커맨드 실행 시 확인 요청 여부
     pub mcp_confirm_destructive: bool,
+    /// 미저장 새 문서의 종료 시 자동 보존 및 다음 실행 복원 여부 (Phase 18.3)
+    pub memo_enabled: bool,
     /// 비활성화된 확장 ID 목록
     pub disabled_extensions: Vec<String>,
     /// 사용자 단축키 재정의 (`command_id` -> `"Ctrl+..."`)
@@ -101,6 +103,7 @@ impl Default for AppConfig {
             git_auto_fetch_minutes: 0,
             mcp_auto_launch: true,
             mcp_confirm_destructive: true,
+            memo_enabled: false,
             disabled_extensions: Vec::new(),
             keybindings: BTreeMap::new(),
         }
@@ -246,14 +249,18 @@ mod tests {
         assert_eq!(legacy.font_family, None);
         assert_eq!(legacy.font_size, 15.0);
         assert_eq!(legacy.tab_size, DEFAULT_TAB_SIZE);
+        assert!(!legacy.memo_enabled);
 
         // 외부에서 잘못 지정한 Tab 공백 개수는 안전한 범위로 보정되어 저장·복원된다
         std::fs::write(&portable.config_file, "tab_size = 0\n").unwrap();
         let too_small = AppConfig::load_or_default(&portable.config_file).unwrap();
         assert_eq!(too_small.tab_size, MIN_TAB_SIZE);
         too_small.save(&portable.config_file).unwrap();
-        let restored = AppConfig::load_or_default(&portable.config_file).unwrap();
+        let mut restored = AppConfig::load_or_default(&portable.config_file).unwrap();
         assert_eq!(restored.tab_size, MIN_TAB_SIZE);
+        restored.memo_enabled = true;
+        restored.save(&portable.config_file).unwrap();
+        assert!(AppConfig::load_or_default(&portable.config_file).unwrap().memo_enabled);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

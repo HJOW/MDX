@@ -19,6 +19,7 @@ image.workspace = true
 notify.workspace = true
 resvg.workspace = true
 rfd.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 mdx-core.workspace = true
 mdx-syntax.workspace = true

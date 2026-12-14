@@ -120,6 +120,19 @@ impl MdxApp {
             .unwrap_or(false);
 
         let mut state = AppState::new(os_dark);
+        if state.config.memo_enabled {
+            match state.restore_memos() {
+                Ok((count, warnings)) => {
+                    if count > 0 {
+                        state.notify(state.i18n.format("memo_restored", &[("count", &count.to_string())]));
+                    }
+                    if !warnings.is_empty() {
+                        state.notify(format!("{} {}", state.i18n.get("memo_restore_warning"), warnings.join(" | ")));
+                    }
+                }
+                Err(error) => state.notify(state.i18n.format("memo_restore_failed", &[("error", &error)])),
+            }
+        }
         let bundled_fonts = crate::settings_ui::bundled_fonts_dir();
         let user_fonts = Some(state.paths.config_dir.join("fonts"));
         if let Some(warn) = configure_fonts(
@@ -550,10 +563,19 @@ impl eframe::App for MdxApp {
 
         // 창 닫기 요청 시 저장되지 않은 탭 확인 (1.8)
         if ctx.input(|i| i.viewport().close_requested()) && !self.state.allow_close {
-            let has_dirty = self.state.tabs.iter().any(|t| t.buffer.is_dirty());
-            if has_dirty {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            if self.state.needs_save_prompt_on_quit() {
                 self.state.pending_modal = Some(PendingModal::Quit);
+            } else {
+                match self.state.persist_memos_for_exit() {
+                    Ok(_) => {
+                        self.state.allow_close = true;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    Err(error) => {
+                        self.state.pending_modal = Some(PendingModal::RecoveryFailure { error });
+                    }
+                }
             }
         }
 
@@ -909,8 +931,10 @@ impl MdxApp {
         if let Some(idx) = switch_to {
             self.state.active_tab = idx;
         }
-        if let Some(idx) = close_idx {
-            self.state.try_close_tab(idx);
+        if let Some(idx) = close_idx
+            && let Err(error) = self.state.try_close_tab(idx)
+        {
+            self.state.notify(error);
         }
         if toggle_md {
             self.run_command(ids::MARKDOWN_TOGGLE_MODE, json!({}));
@@ -1422,19 +1446,34 @@ impl MdxApp {
                     PendingModal::CloseTab(tab_id) => {
                         ui.label(self.state.i18n.get("prompt_save_changes_body"));
                         ui.horizontal(|ui| {
-                            if ui.button(self.state.i18n.get("btn_save")).clicked() {
-                                if let Some(idx) = self.state.tabs.iter().position(|t| t.id == *tab_id) {
-                                    self.state.active_tab = idx;
-                                    if self.state.save_active_tab().unwrap_or(false) {
-                                        self.state.force_close_tab_by_id(*tab_id);
+                            if ui.button(self.state.i18n.get("btn_save")).clicked()
+                                && let Some(idx) = self.state.tabs.iter().position(|t| t.id == *tab_id)
+                            {
+                                self.state.active_tab = idx;
+                                match self.state.save_active_tab() {
+                                    Ok(true) => {
+                                        if let Err(error) = self.state.force_close_tab_by_id(*tab_id) {
+                                            self.state.notify(error);
+                                            close_modal = false;
+                                        } else {
+                                            close_modal = true;
+                                        }
                                     }
-                                    self.process_deferred_dialogs();
+                                    Ok(false) => close_modal = true,
+                                    Err(error) => {
+                                        self.state.notify(error);
+                                        close_modal = false;
+                                    }
                                 }
-                                close_modal = true;
+                                self.process_deferred_dialogs();
                             }
                             if ui.button(self.state.i18n.get("btn_dont_save")).clicked() {
-                                self.state.force_close_tab_by_id(*tab_id);
-                                close_modal = true;
+                                if let Err(error) = self.state.force_close_tab_by_id(*tab_id) {
+                                    self.state.notify(error);
+                                    close_modal = false;
+                                } else {
+                                    close_modal = true;
+                                }
                             }
                             if ui.button(self.state.i18n.get("btn_cancel")).clicked() {
                                 close_modal = true;
@@ -1445,10 +1484,28 @@ impl MdxApp {
                         ui.label("저장되지 않은 탭이 있습니다. 저장하지 않고 종료하시겠습니까?");
                         ui.horizontal(|ui| {
                             if ui.button("저장 안 하고 종료").clicked() {
-                                self.state.allow_close = true;
-                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                                match self.state.persist_memos_for_exit() {
+                                    Ok(_) => {
+                                        self.state.allow_close = true;
+                                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                                        close_modal = true;
+                                    }
+                                    Err(error) => {
+                                        self.state.pending_modal =
+                                            Some(PendingModal::RecoveryFailure { error });
+                                        close_modal = false;
+                                    }
+                                }
+                            }
+                            if ui.button(self.state.i18n.get("btn_cancel")).clicked() {
                                 close_modal = true;
                             }
+                        });
+                    }
+                    PendingModal::RecoveryFailure { error } => {
+                        ui.label(self.state.i18n.get("memo_save_failed_title"));
+                        ui.label(error);
+                        ui.horizontal(|ui| {
                             if ui.button(self.state.i18n.get("btn_cancel")).clicked() {
                                 close_modal = true;
                             }
@@ -1461,13 +1518,16 @@ impl MdxApp {
                         );
                         ui.label(msg);
                         ui.horizontal(|ui| {
-                            if ui.button("'?' 치환하여 저장").clicked() {
-                                if let Some(idx) = self.state.tabs.iter().position(|t| t.id == *tab_id)
-                                    && let Some(p) = self.state.tabs[idx].path.clone()
-                                {
-                                    let _ = self.state.save_tab_to_path(idx, &p, *charset, true);
+                            if ui.button("'?' 치환하여 저장").clicked()
+                                && let Some(idx) = self.state.tabs.iter().position(|t| t.id == *tab_id)
+                                && let Some(p) = self.state.tabs[idx].path.clone()
+                            {
+                                if let Err(error) = self.state.save_tab_to_path(idx, &p, *charset, true) {
+                                    self.state.notify(error);
+                                    close_modal = false;
+                                } else {
+                                    close_modal = true;
                                 }
-                                close_modal = true;
                             }
                             if ui.button(self.state.i18n.get("btn_cancel")).clicked() {
                                 close_modal = true;
@@ -1475,7 +1535,7 @@ impl MdxApp {
                         });
                     }
                 });
-            if close_modal {
+            if close_modal && self.state.pending_modal.as_ref() == Some(&modal) {
                 self.state.pending_modal = None;
             }
         }

@@ -15,6 +15,7 @@ pub mod markdown_view;
 pub mod notices;
 pub mod platform;
 pub mod print_bridge;
+pub mod recovery;
 pub mod settings_ui;
 pub mod state;
 #[cfg(windows)]
