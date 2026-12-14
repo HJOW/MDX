@@ -9,6 +9,7 @@ use mdx_core::config::{MAX_TAB_SIZE, MIN_TAB_SIZE};
 use mdx_core::i18n::UiLanguage;
 use mdx_core::theme::ThemePreference;
 
+use crate::assoc::{self, AssocOs, AssocState};
 use crate::fonts::{discover_available_fonts, to_color32};
 use crate::state::{AppState, SettingsTab};
 
@@ -368,14 +369,8 @@ fn draw_settings_body(ui: &mut Ui, state: &mut AppState) {
                 }
             }
             SettingsTab::DefaultPrograms => {
-                // 기본 프로그램 탭은 각 OS 파일 연결 기능의 공용 진입점이다.
-                #[cfg(windows)]
-                draw_windows_md_association_section(ui, state);
-                #[cfg(not(windows))]
-                {
-                    ui.heading(state.i18n.get("settings_section_default_programs"));
-                    ui.label(state.i18n.get("settings_default_programs_unavailable"));
-                }
+                // 기본 프로그램 탭은 언어별 파일 연결 등록을 표시한다.
+                draw_default_programs_tab(ui, state);
             }
         }
     });
@@ -388,80 +383,139 @@ fn draw_settings_body(ui: &mut Ui, state: &mut AppState) {
     }
 }
 
-/// Windows 전용 `.md` 파일 기본 프로그램 등록/해제 UI 섹션을 그린다. (PLAN.md 14.3)
-#[cfg(windows)]
-fn draw_windows_md_association_section(ui: &mut Ui, state: &mut AppState) {
-    use crate::win_assoc::{
-        MdAssocStatus, open_default_apps_settings, open_md_open_with_dialog, query_md_association_status,
-        register_md_association, unregister_md_association,
-    };
+/// 언어 목록에서 선택해 기본 프로그램으로 등록·해제하는 탭을 그린다. (PLAN.md 17.6)
+fn draw_default_programs_tab(ui: &mut Ui, state: &mut AppState) {
+    let os = AssocOs::current();
+    let languages = assoc::registrable_languages(os);
 
-    ui.heading(state.i18n.get("settings_section_windows_assoc"));
+    ui.heading(state.i18n.get("settings_section_default_programs"));
+    let excluded = assoc::dotted_extensions(os.directly_executed_extensions());
+    ui.small(state.i18n.format("assoc_excluded_hint", &[("exts", &excluded)]));
+    ui.add_space(4.0);
 
-    let exe_path = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("mdx.exe"));
-    if state.win_md_assoc_status.is_none() {
-        state.win_md_assoc_status = Some(query_md_association_status(&exe_path));
-    }
-
-    if let Some(status) = state.win_md_assoc_status.clone() {
-        let (status_text, status_color) = match &status {
-            MdAssocStatus::RegisteredCurrent { .. } => (
-                state.i18n.get("settings_assoc_status_registered").to_string(),
-                egui::Color32::from_rgb(76, 175, 80),
-            ),
-            MdAssocStatus::RegisteredOtherPath { .. } => (
-                state.i18n.get("settings_assoc_status_path_mismatch").to_string(),
-                egui::Color32::from_rgb(235, 168, 52),
-            ),
-            MdAssocStatus::Unregistered => (
-                state.i18n.get("settings_assoc_status_unregistered").to_string(),
-                ui.visuals().text_color(),
-            ),
-        };
-        ui.horizontal_wrapped(|ui| {
-            ui.label("상태:");
-            ui.colored_label(status_color, status_text);
-        });
-        if let Some(choice) = status.user_choice()
-            && status.is_overridden_by_other_user_choice()
-        {
-            ui.small(format!(
-                "현재 Windows 기본 앱이 '{choice}' 로 고정되어 있습니다. 등록 후 연결 프로그램 창에서 MDX 를 선택해 주세요."
-            ));
-        }
-    }
-
-    ui.horizontal_wrapped(|ui| {
-        if ui.button(state.i18n.get("settings_assoc_register")).clicked() {
-            match register_md_association(&exe_path) {
-                Ok(status) => {
-                    let overridden = status.is_overridden_by_other_user_choice();
-                    state.win_md_assoc_status = Some(status);
-                    if overridden {
-                        let _ = open_md_open_with_dialog();
-                        state.notify(".md 연결을 등록했습니다. Windows 연결 프로그램 창에서 MDX 를 확정하세요.");
-                    } else {
-                        state.notify("MDX 를 .md 파일 기본 프로그램으로 등록했습니다.");
+    let bg = to_color32(state.active_theme().ui.background);
+    let border = to_color32(state.active_theme().ui.border);
+    egui::Frame::NONE
+        .fill(bg)
+        .stroke(egui::Stroke::new(1.0, border))
+        .inner_margin(egui::Margin::same(6))
+        .show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("settings_assoc_languages")
+                // 상태와 버튼이 들어갈 높이를 남기고 창 높이를 따라간다
+                .max_height((ui.available_height() - 130.0).max(160.0))
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    // Markdown 최상단, 나머지는 이름순. 등록될 확장자를 함께 표시한다
+                    for lang in &languages {
+                        let active = state.assoc_selected == lang.id;
+                        let label =
+                            format!("{} — {}", lang.display_name, assoc::dotted_extensions(&lang.extensions));
+                        if ui
+                            .add_sized(
+                                [ui.available_width(), 22.0],
+                                egui::Button::selectable(active, ()).left_text(label).truncate(),
+                            )
+                            .clicked()
+                        {
+                            state.assoc_selected = lang.id;
+                        }
                     }
-                }
-                Err(err) => state.notify(format!(".md 등록 실패: {err}")),
+                });
+        });
+    ui.add_space(6.0);
+
+    let Some(selected) = languages.iter().find(|l| l.id == state.assoc_selected) else {
+        return;
+    };
+    // 선택이 바뀌었거나 캐시가 비었을 때만 시스템 상태를 조회한다
+    if state.assoc_status.as_ref().is_none_or(|(id, _)| *id != selected.id) {
+        state.assoc_status = Some((selected.id, assoc::query(selected.id)));
+    }
+    // 목록을 스크롤해도 아래 상태와 버튼의 대상이 보이도록 선택 언어를 표시한다
+    ui.strong(format!("{} — {}", selected.display_name, assoc::dotted_extensions(&selected.extensions)));
+    let registered = draw_association_status(ui, state);
+
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(state.i18n.get("assoc_register")).clicked() {
+            match state.register_file_association(selected.id) {
+                // Windows 는 확정이 남아 있으면 MDX 의 기본 앱 설정 페이지를 연다
+                Ok(status) if !status.pending.is_empty() => open_default_apps(state),
+                Ok(_) => {}
+                Err(error) => notify_association_error(state, &error),
             }
         }
-        if ui.button(state.i18n.get("settings_assoc_unregister")).clicked() {
-            match unregister_md_association() {
-                Ok(()) => {
-                    state.win_md_assoc_status = Some(MdAssocStatus::Unregistered);
-                    state.notify(".md 파일 기본 프로그램 등록을 해제했습니다.");
-                }
-                Err(err) => state.notify(format!(".md 등록 해제 실패: {err}")),
-            }
-        }
-        if ui.button(state.i18n.get("settings_assoc_open_default_apps")).clicked()
-            && let Err(err) = open_default_apps_settings()
+        if ui
+            .add_enabled(registered, egui::Button::new(state.i18n.get("assoc_unregister")))
+            .clicked()
+            && let Err(error) = state.unregister_file_association(selected.id)
         {
-            state.notify(err);
+            notify_association_error(state, &error);
+        }
+        if os == AssocOs::Windows && ui.button(state.i18n.get("assoc_open_default_apps")).clicked() {
+            open_default_apps(state);
         }
     });
+}
+
+/// 선택 언어의 등록 상태를 표시하고, 등록되어 있는지 돌려준다.
+fn draw_association_status(ui: &mut Ui, state: &AppState) -> bool {
+    let Some((_, result)) = &state.assoc_status else {
+        return false;
+    };
+    let ok_color = egui::Color32::from_rgb(76, 175, 80);
+    let warn_color = egui::Color32::from_rgb(235, 168, 52);
+    let mut lines: Vec<(String, egui::Color32)> = Vec::new();
+    let mut registered = true;
+    match result {
+        Err(error) => {
+            lines.push((state.i18n.format("assoc_failed", &[("error", error)]), warn_color));
+        }
+        Ok(status) if status.state == AssocState::Unregistered => {
+            registered = false;
+            lines.push((state.i18n.get("assoc_status_unregistered").to_string(), ui.visuals().text_color()));
+        }
+        Ok(status) => {
+            if status.is_complete() {
+                lines.push((state.i18n.get("assoc_status_registered").to_string(), ok_color));
+            }
+            if status.state == AssocState::RegisteredOtherPath {
+                lines.push((state.i18n.get("assoc_status_path_mismatch").to_string(), warn_color));
+            }
+            let pending_key = match AssocOs::current() {
+                AssocOs::Windows => "assoc_status_pending_windows",
+                AssocOs::Linux => "assoc_status_pending_linux",
+            };
+            for (key, exts) in [("assoc_status_missing", &status.missing), (pending_key, &status.pending)] {
+                if !exts.is_empty() {
+                    let text = state.i18n.format(key, &[("exts", &assoc::dotted_extensions(exts))]);
+                    lines.push((text, warn_color));
+                }
+            }
+        }
+    }
+    // 상태 줄을 순서대로 표시한다
+    for (text, color) in lines {
+        ui.add(egui::Label::new(RichText::new(text).color(color)).wrap());
+    }
+    registered
+}
+
+/// Windows 의 기본 앱 설정 페이지를 연다. 다른 OS 에는 해당 화면이 없다.
+fn open_default_apps(state: &mut AppState) {
+    #[cfg(windows)]
+    if let Err(error) = crate::win_assoc::open_default_apps_settings() {
+        notify_association_error(state, &error);
+    }
+    #[cfg(not(windows))]
+    let _ = state;
+}
+
+/// 파일 연결 처리 오류를 알린다.
+fn notify_association_error(state: &mut AppState, error: &str) {
+    let message = state.i18n.format("assoc_failed", &[("error", error)]);
+    state.notify(message);
 }
 
 #[cfg(test)]

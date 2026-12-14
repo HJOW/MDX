@@ -1,5 +1,6 @@
 //! 애플리케이션 핵심 상태와 커맨드 레지스트리 등록 (GUI/단축키/팔레트/MCP 공용 진입점).
 
+use crate::assoc::{self, AssocOs, AssocState, AssocStatus};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -221,9 +222,10 @@ pub struct AppState {
     pub settings_font_filter: String,
     /// 경량 스캔된 사용 가능 글꼴 목록 (설정 창 최초 열림 시 지연 채움, 13.3)
     pub available_fonts: Option<Vec<crate::fonts::FontCandidate>>,
-    /// Windows 전용 `.md` 기본 프로그램 등록 상태 캐시 (Phase 14)
-    #[cfg(windows)]
-    pub win_md_assoc_status: Option<crate::win_assoc::MdAssocStatus>,
+    /// 「기본 프로그램」 탭에서 선택한 언어 ID (17.6)
+    pub assoc_selected: &'static str,
+    /// 선택 언어의 파일 연결 상태 캐시 (언어 ID, 조회 결과). 다시 조회하려면 `None`.
+    pub assoc_status: Option<(&'static str, Result<crate::assoc::AssocStatus, String>)>,
     pub encoding_picker_mode: Option<EncodingPickerMode>,
     pub language_picker_open: bool,
     /// 프로그래밍 언어 선택 창 검색어
@@ -275,6 +277,33 @@ pub struct AppState {
     pub ext: crate::ext_ui::ExtensionHostState,
     /// WASM 확장에서 예약한 후속 에디터 커맨드 (10.3)
     pub ext_queued_commands: Vec<(String, Value)>,
+}
+
+/// 커맨드 인자에서 등록 대상 언어를 찾는다.
+fn language_argument(args: &Value) -> Result<&'static str, CommandError> {
+    let id = args
+        .get("language")
+        .and_then(Value::as_str)
+        .ok_or_else(|| CommandError::InvalidArgs("language 인자가 필요합니다".into()))?;
+    assoc::ensure_registrable(AssocOs::current(), id)
+        .map(|l| l.id)
+        .map_err(CommandError::InvalidArgs)
+}
+
+/// 파일 연결 상태를 커맨드 결과 JSON 으로 만든다.
+fn association_json(language_id: &str, status: &AssocStatus) -> Value {
+    let state = match status.state {
+        AssocState::Unregistered => "unregistered",
+        AssocState::Registered => "registered",
+        AssocState::RegisteredOtherPath => "registeredOtherPath",
+    };
+    json!({
+        "language": language_id,
+        "state": state,
+        "complete": status.is_complete(),
+        "missing": status.missing,
+        "pending": status.pending,
+    })
 }
 
 /// 상태 표시줄 캐릭터셋 팝업 모드
@@ -330,8 +359,8 @@ impl AppState {
             editor_focused_tab: None,
             settings_font_filter: String::new(),
             available_fonts: None,
-            #[cfg(windows)]
-            win_md_assoc_status: None,
+            assoc_selected: mdx_core::language::MARKDOWN,
+            assoc_status: None,
             encoding_picker_mode: None,
             language_picker_open: false,
             language_picker_query: String::new(),
@@ -496,6 +525,38 @@ impl AppState {
     /// 하단 상태 알림 설정
     pub fn notify(&mut self, msg: impl Into<String>) {
         self.status_message = Some((msg.into(), Instant::now()));
+    }
+
+    /// 언어를 기본 프로그램으로 등록하고 상태 캐시와 알림을 갱신한다. (17.4 ~ 17.6)
+    pub fn register_file_association(&mut self, language_id: &str) -> Result<AssocStatus, String> {
+        let lang = assoc::ensure_registrable(AssocOs::current(), language_id)?;
+        self.assoc_status = None;
+        let status = assoc::register(lang.id)?;
+        // 확정이 남은 확장자가 있으면 완료로 알리지 않는다
+        let message = if status.pending.is_empty() {
+            self.i18n.format(
+                "assoc_registered_message",
+                &[("language", lang.display_name), ("exts", &assoc::dotted_extensions(&lang.extensions))],
+            )
+        } else {
+            self.i18n.format(
+                "assoc_pending_message",
+                &[("language", lang.display_name), ("exts", &assoc::dotted_extensions(&status.pending))],
+            )
+        };
+        self.notify(message);
+        self.assoc_status = Some((lang.id, Ok(status.clone())));
+        Ok(status)
+    }
+
+    /// 언어의 기본 프로그램 등록을 해제하고 상태 캐시와 알림을 갱신한다.
+    pub fn unregister_file_association(&mut self, language_id: &str) -> Result<(), String> {
+        let lang = assoc::ensure_registrable(AssocOs::current(), language_id)?;
+        self.assoc_status = None;
+        assoc::unregister(lang.id)?;
+        let message = self.i18n.format("assoc_unregistered_message", &[("language", lang.display_name)]);
+        self.notify(message);
+        Ok(())
     }
 
     /// 오래된 알림 정리
@@ -1428,50 +1489,102 @@ pub fn build_command_registry() -> CommandRegistry<AppState> {
         |s, _| {
             s.settings_open = true;
             s.settings_focus_requested = true;
-            #[cfg(windows)]
-            {
-                s.win_md_assoc_status = None;
-            }
+            s.assoc_status = None;
             Ok(json!({ "ok": true }))
         },
     )
     .unwrap();
 
-    // ── Windows 전용 파일 연결 커맨드 (Phase 14.3) ──
+    // ── 파일 연결 커맨드 (Phase 14.3, 17.4, 17.5) ──
+    // `.md` 전용 커맨드는 기존 MCP 클라이언트 호환을 위해 Windows 에 남긴다
     #[cfg(windows)]
     {
         reg.register(
             CommandMeta::new(ids::APP_REGISTER_MD_ASSOCIATION, ".md 기본 프로그램으로 등록 (Windows)")
-                .description("현재 사용자 레지스트리(HKCU)에 MDX 를 .md 파일 기본 프로그램으로 등록한다")
+                .description("현재 사용자 레지스트리(HKCU)에 MDX 를 Markdown 파일 기본 프로그램으로 등록한다")
                 .kind(CommandKind::Mutating),
             |s, _| {
-                let exe = std::env::current_exe().map_err(|e| CommandError::Failed(e.to_string()))?;
-                let status = crate::win_assoc::register_md_association(&exe).map_err(CommandError::Failed)?;
-                let overridden = status.is_overridden_by_other_user_choice();
-                s.win_md_assoc_status = Some(status);
-                if overridden {
-                    s.notify(".md 연결을 등록했습니다. 이미 다른 앱이 기본값이면 Windows 연결 프로그램에서 MDX 를 선택해 주세요.");
-                } else {
-                    s.notify("MDX 를 .md 파일 기본 프로그램으로 등록했습니다.");
-                }
-                Ok(json!({ "registered": true, "userChoiceOverridden": overridden }))
+                let status = s
+                    .register_file_association(mdx_core::language::MARKDOWN)
+                    .map_err(CommandError::Failed)?;
+                Ok(json!({ "registered": true, "userChoiceOverridden": !status.pending.is_empty() }))
             },
         )
         .unwrap();
 
         reg.register(
             CommandMeta::new(ids::APP_UNREGISTER_MD_ASSOCIATION, ".md 기본 프로그램 등록 해제 (Windows)")
-                .description("현재 사용자 레지스트리(HKCU)에서 MDX 의 .md 파일 연결 등록을 제거한다")
+                .description("현재 사용자 레지스트리(HKCU)에서 MDX 의 Markdown 파일 연결 등록을 제거한다")
                 .kind(CommandKind::Mutating),
             |s, _| {
-                crate::win_assoc::unregister_md_association().map_err(CommandError::Failed)?;
-                s.win_md_assoc_status = Some(crate::win_assoc::MdAssocStatus::Unregistered);
-                s.notify(".md 파일 기본 프로그램 등록을 해제했습니다.");
+                s.unregister_file_association(mdx_core::language::MARKDOWN)
+                    .map_err(CommandError::Failed)?;
                 Ok(json!({ "unregistered": true }))
             },
         )
         .unwrap();
     }
+
+    let language_schema = json!({
+        "type": "object",
+        "properties": { "language": { "type": "string", "description": "언어 ID (예: markdown, rust, python)" } },
+        "required": ["language"]
+    });
+
+    reg.register(
+        CommandMeta::new(ids::APP_REGISTER_FILE_ASSOCIATION, "기본 프로그램 등록")
+            .description("언어의 소스 파일 확장자를 현재 사용자의 MDX 기본 프로그램으로 등록한다")
+            .kind(CommandKind::Mutating)
+            .args_schema(language_schema.clone()),
+        |s, args| {
+            let language = language_argument(&args)?;
+            let status = s.register_file_association(language).map_err(CommandError::Failed)?;
+            Ok(association_json(language, &status))
+        },
+    )
+    .unwrap();
+
+    reg.register(
+        CommandMeta::new(ids::APP_UNREGISTER_FILE_ASSOCIATION, "기본 프로그램 등록 해제")
+            .description("언어의 MDX 파일 연결 등록을 제거한다")
+            .kind(CommandKind::Mutating)
+            .args_schema(language_schema),
+        |s, args| {
+            let language = language_argument(&args)?;
+            s.unregister_file_association(language).map_err(CommandError::Failed)?;
+            Ok(json!({ "language": language, "unregistered": true }))
+        },
+    )
+    .unwrap();
+
+    reg.register(
+        CommandMeta::new(ids::APP_FILE_ASSOCIATION_STATUS, "기본 프로그램 등록 상태")
+            .description("기본 프로그램으로 등록할 수 있는 언어와 확장자, 등록 상태를 조회한다")
+            .kind(CommandKind::ReadOnly)
+            .args_schema(json!({
+                "type": "object",
+                "properties": { "language": { "type": "string", "description": "생략하면 모든 언어" } }
+            })),
+        |_, args| {
+            let os = AssocOs::current();
+            let languages = if args.get("language").and_then(Value::as_str).is_some() {
+                vec![assoc::ensure_registrable(os, language_argument(&args)?).map_err(CommandError::InvalidArgs)?]
+            } else {
+                assoc::registrable_languages(os)
+            };
+            let mut list = Vec::with_capacity(languages.len());
+            // 언어마다 현재 OS 의 등록 상태를 조회한다
+            for lang in languages {
+                let status = assoc::query(lang.id).map_err(CommandError::Failed)?;
+                let mut item = association_json(lang.id, &status);
+                item["name"] = json!(lang.display_name);
+                item["extensions"] = json!(lang.extensions);
+                list.push(item);
+            }
+            Ok(json!({ "languages": list }))
+        },
+    )
+    .unwrap();
 
     // ── 작업 공간 ──
     reg.register(
@@ -1671,6 +1784,23 @@ mod tests {
         assert!(read_res[0]["text"].as_str().unwrap().contains("world"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 파일 연결 커맨드는 상태 조회와 거부 경로만 검사한다. (실제 등록은 사용자 설정을 바꾼다)
+    #[test]
+    fn file_association_commands_validate_language() {
+        let reg = build_command_registry();
+        let mut s = AppState::new(false);
+        let all = reg.execute(&mut s, ids::APP_FILE_ASSOCIATION_STATUS, json!({})).unwrap();
+        assert_eq!(all["languages"][0]["language"], "markdown");
+
+        // OS 가 직접 실행하는 확장자만 가진 언어는 커맨드(MCP)에서도 거부한다
+        let rejected = if cfg!(windows) { "bat" } else { "shellscript" };
+        for id in [ids::APP_REGISTER_FILE_ASSOCIATION, ids::APP_UNREGISTER_FILE_ASSOCIATION] {
+            for args in [json!({ "language": rejected }), json!({ "language": "swift" }), json!({})] {
+                assert!(matches!(reg.execute(&mut s, id, args), Err(CommandError::InvalidArgs(_))));
+            }
+        }
     }
 
     #[test]

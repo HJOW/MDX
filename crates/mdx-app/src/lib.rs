@@ -4,11 +4,13 @@
 //! [`mdx_entry`] C ABI 진입점을 호출한다. (PLAN.md Phase 12 / HISTORY.md D-17)
 
 pub mod app;
+pub mod assoc;
 pub mod document;
 pub mod editor_widget;
 pub mod ext_ui;
 pub mod fonts;
 pub mod git_ui;
+pub mod linux_assoc;
 pub mod markdown_view;
 pub mod platform;
 pub mod print_bridge;

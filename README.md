@@ -15,7 +15,7 @@ Markdown (.md) 파일 뷰어 (인쇄 지원) 및 편집기 역할을 모두 수�
 - **초경량 런처 & 동적 라이브러리 분리**: 실행 파일(`mdx` / `mdx.exe`)을 경량 런처로 분리해 용량을 대폭 줄이고, 실행 시 간단한 네이티브 스플래시 화면을 즉시 표시한 뒤 동일 경로의 주 구현 동적 라이브러리(`mdx_app.dll` / `libmdx_app.so`)를 로드
 - **가상화 텍스트 편집기 & 대용량 파일 지원**: PieceTable + 256KB 블록 LRU 캐시(32MB 초과 파일), 8KB 긴 줄 가로 가상화, UTF-8/UTF-16/CP949/Shift_JIS 탐지·변환, 한글 IME 조합, 공백 정리·정규식 폴더 검색
 - **문법 강조 & Markdown 문서 모드**: `syntect` 체크포인트 증분 강조 + 지연 로딩(**SQL**·TypeScript·TOML·Kotlin·Dockerfile·PowerShell·INI 등 내장 문법 포함, 검색 가능한 언어 선택 창), `pulldown-cmark` GFM 렌더링, 순수 Rust Mermaid 도표 렌더링
-- **별도 설정 창, 기본 글꼴 & Windows `.md` 연결**: 독립 OS 창으로 열리는 설정 UI, 시스템/사용자 기본 글꼴 선택 및 즉시 반영, Windows 전용 `.md` 기본 프로그램 등록/해제
+- **별도 설정 창, 기본 글꼴 & 기본 프로그램 등록**: 독립 OS 창으로 열리는 설정 UI, 시스템/사용자 기본 글꼴 선택 및 즉시 반영, Markdown 과 문법 강조 언어의 확장자를 Windows·Linux 기본 프로그램으로 등록/해제
 - **A4 인쇄 & PDF 내보내기**: 공용 페이지 분할, 흰 바탕 A4 인쇄 미리보기, `krilla` PDF 내보내기, Windows GDI / Linux CUPS 인쇄
 - **Git 연동 (VS Code 벤치마킹)**: 상태 감시, 나란히/인라인 Diff, 여백 변경 줄, 헝크·선택 줄 스테이징, 브랜치/원격/스태시, 병합 충돌 해결, 커밋/파일 기록 및 선택 버전 비교, Blame
 - **로컬 MCP & 확장 기능**: `mdx-mcp` stdio 중계(`--headless` 지원), 선언형 확장(`extension.toml`) + `wasmi` WASM 코드 확장 샌드박스(메모리·연료 제한)

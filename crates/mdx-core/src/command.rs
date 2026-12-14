@@ -266,6 +266,13 @@ pub mod ids {
     /// Windows 전용: `.md` 파일 기본 프로그램 등록 해제 (Phase 14)
     pub const APP_UNREGISTER_MD_ASSOCIATION: &str = "app.unregisterMdAssociation";
 
+    /// 언어의 소스 파일 확장자를 MDX 에 연결 (Phase 17.4, 17.5)
+    pub const APP_REGISTER_FILE_ASSOCIATION: &str = "app.registerFileAssociation";
+    /// 언어의 MDX 파일 연결 해제
+    pub const APP_UNREGISTER_FILE_ASSOCIATION: &str = "app.unregisterFileAssociation";
+    /// 언어별 파일 연결 상태 조회
+    pub const APP_FILE_ASSOCIATION_STATUS: &str = "app.fileAssociationStatus";
+
     // ── 마크다운 ──
     /// 문서 모드/텍스트 모드 전환
     pub const MARKDOWN_TOGGLE_MODE: &str = "markdown.toggleMode";

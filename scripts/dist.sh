@@ -83,7 +83,8 @@ echo "[빌드] $TRIPLE / profile dist"
 # --- 버전 읽기: cargo pkgid 출력의 마지막 '#' 또는 '@' 뒤 ---
 VERSION="$(cargo pkgid -p mdx-launcher | sed -E 's/.*[#@]//')"
 NAME="mdx-${VERSION}-${PLATFORM}"
-OUT_DIR="target/${TRIPLE}/dist"
+# CARGO_TARGET_DIR 로 빌드 폴더를 바꾼 환경에서도 산출물을 찾는다
+OUT_DIR="${CARGO_TARGET_DIR:-target}/${TRIPLE}/dist"
 STAGE="dist/${NAME}"
 
 # --- 배포 폴더 구성 ---

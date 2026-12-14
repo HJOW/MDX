@@ -14,12 +14,48 @@ MDX 는 저사양 PC 와 대용량 파일에서도 빠르고 가볍게(메모리
   - Linux 설정/확장 폴더: `~/.config/mdx/`
 - **휴대용 모드**: `mdx` 실행 파일 옆에 `mdx.portable` 빈 파일을 두면 모든 설정과 사용자 확장을 같은 폴더의 `mdx-data/` 에 저장합니다.
 - **설정 창 & 기본 글꼴**: `보기 → 설정` 메뉴를 열면 별도 OS 창으로 설정 UI 가 열립니다. 설치된 시스템 글꼴과 사용자 `fonts/` 폴더 글꼴을 검색해 기본 글꼴로 지정하면 재시작 없이 즉시 반영됩니다.
-- **Windows `.md` 기본 프로그램 등록**: Windows 환경의 설정 창 하단 「Windows 파일 연결 (.md)」에서 관리자 권한 없이 현재 사용자(`.md`) 기본 프로그램으로 등록·해제할 수 있습니다. 이미 다른 앱이 Windows 기본값으로 고정되어 있는 경우 Windows 연결 프로그램/기본 앱 설정 창을 열어 MDX 를 선택할 수 있습니다.
+- **기본 프로그램 등록**: 설정 창의 「기본 프로그램」 탭에서 프로그래밍 언어를 고르고 「기본 프로그램 등록」을 누르면 목록에 표시된 확장자가 모두 MDX 에 연결됩니다. 자세한 내용은 아래 「기본 프로그램 등록」을 참고하세요.
+
+### 기본 프로그램 등록
+
+문법 강조를 지원하는 언어(Markdown 포함)의 소스 파일을 MDX 로 열도록 연결합니다. 관리자 권한은 필요 없으며 현재 사용자에게만 적용됩니다.
+
+- OS 가 직접 실행하는 확장자는 등록할 수 없습니다: Windows 는 `.bat`, `.cmd`, Linux 는 `.sh`, `.bash`, `.zsh`, `.ksh`. `.js` 는 모든 OS 에서 등록할 수 있습니다.
+- 등록할 확장자는 목록에 표시됩니다. 언어 단위로 모두 함께 등록·해제됩니다. `.sqlite` 는 보통 데이터베이스 파일이므로 SQL 을 등록해도 연결하지 않습니다.
+- **Windows**: 이미 다른 프로그램과 연결된 확장자는 후보로만 등록됩니다. 이때 「등록 완료」가 아니라 확정이 필요하다는 안내가 표시되고 Windows 기본 앱 설정이 열리므로, 해당 확장자의 기본 앱으로 MDX 를 선택해 주세요.
+- **Linux**: 다음 사용자 파일만 바꿉니다. 「등록 해제」는 MDX 가 추가한 항목만 되돌립니다.
+  - `~/.local/share/applications/mdx-editor.desktop`
+  - `~/.config/mimeapps.list`
+  - `~/.local/share/mime/packages/mdx-<언어>.xml` (알맞은 표준 파일 유형이 없는 확장자만, `shared-mime-info` 필요)
+  - `~/.local/share/mdx/file-associations.json` (등록 기록)
+- **Linux**: MDX 폴더 경로에 `%` 가 있으면 데스크톱 환경이 인식하지 못하므로 등록할 수 없습니다.
+- MDX 폴더를 옮겼다면 상태에 다른 경로라고 표시됩니다. 다시 등록해 주세요. 폴더를 삭제하기 전에는 먼저 「등록 해제」를 하세요.
+- `Makefile`, `Dockerfile` 처럼 확장자가 없는 파일 이름은 등록할 수 없습니다.
 
 ### Linux GUI 필수 런타임 패키지
-Linux x86-64 환경에서 GUI 와 인쇄를 사용하려면 시스템에 아래 패키지가 설치되어 있어야 합니다.
-- Debian / Ubuntu: `libx11-6`, `libxkbcommon0`, `libwayland-client0`, `libgl1` (또는 `libegl1`), `libfontconfig1`, `cups-client` (`lp` / `lpstat`, 인쇄 시)
-- 소스 빌드 시: `libx11-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev libfontconfig1-dev`
+Debian / Ubuntu 기준입니다. 대부분의 데스크톱 설치에는 이미 들어 있지만, 최소 설치에서는 빠진 것이 있을 수 있습니다. 필수 라이브러리가 없으면 창이 뜨지 않고 종료합니다.
+
+| 용도 | 패키지 |
+|---|---|
+| 창 표시 (X11 / XWayland, 필수) | `libx11-6` `libx11-xcb1` `libxcb1` `libxcursor1` `libxi6` `libxrender1` `libxkbcommon0` `libxkbcommon-x11-0` |
+| OpenGL (필수) | `libgl1` 또는 `libegl1`, 드라이버 `libgl1-mesa-dri` |
+| Wayland 세션 | `libwayland-client0` `libwayland-cursor0` `libwayland-egl1` `libegl1` |
+| 한글 표시 | `fonts-nanum` 또는 `fonts-noto-cjk` |
+| 파일 열기·저장 대화상자 | `zenity` 또는 `xdg-desktop-portal` (+ 데스크톱용 백엔드) |
+| 인쇄 | `cups-client` (`lp` / `lpstat`) |
+| Git 기능 | `git` |
+| 기본 프로그램 등록 | `shared-mime-info` |
+
+```sh
+sudo apt install libx11-6 libx11-xcb1 libxcb1 libxcursor1 libxi6 libxrender1 libxkbcommon0 libxkbcommon-x11-0 \
+    libgl1 libgl1-mesa-dri fonts-nanum zenity
+```
+
+- 한글 글꼴이 없으면 메뉴와 문서의 한글이 □ 로 보입니다.
+- `zenity` 와 데스크톱 포털이 모두 없으면 파일 열기(`Ctrl+O`)에 아무 반응이 없습니다.
+- Wayland 세션에서 창이 뜨지 않으면 `WAYLAND_DISPLAY= ./mdx` 로 XWayland 를 사용해 보세요.
+- 배포판은 빌드한 시스템의 glibc 이상에서 실행됩니다. Ubuntu 22.04 에서 빌드하면 glibc 2.35 이상이 필요합니다.
+- 소스 빌드에는 Rust 와 C 툴체인(`gcc`, `libc6-dev`)이 필요하고, GUI 개발 패키지는 필요하지 않습니다.
 
 ---
 

@@ -46,6 +46,23 @@ const EXTRA_SYNTAXES: &[(&str, &str)] = &[
     ("plsql", include_str!("../../../assets/syntaxes/sql.sublime-syntax")),
 ];
 
+/// 내장 문법으로 강조되는 언어 ID 목록 (PLAN.md 17.4).
+///
+/// 문법을 컴파일하지 않고 판정하기 위한 정적 표다. 메모리를 아끼기 위한 것이며,
+/// [`SyntaxEngine::get_syntax`] 결과와 일치하는지는 단위 테스트가 확인한다.
+/// 확장 기능이 [`SyntaxEngine::register_custom_syntax`] 로 추가한 언어는 포함하지 않는다.
+const HIGHLIGHTED_LANGUAGE_IDS: &[&str] = &[
+    "markdown", "rust", "c", "cpp", "csharp", "java", "kotlin", "go", "python", "javascript",
+    "typescript", "json", "yaml", "toml", "xml", "html", "css", "sql", "shellscript", "powershell",
+    "bat", "lua", "ruby", "php", "perl", "r", "scala", "haskell", "objective-c", "objective-cpp",
+    "latex", "makefile", "dockerfile", "ini", "properties", "diff",
+];
+
+/// 내장 문법 강조를 지원하는 언어인지 문법 컴파일 없이 판정한다.
+pub fn supports_highlighting(language_id: &str) -> bool {
+    HIGHLIGHTED_LANGUAGE_IDS.contains(&language_id)
+}
+
 /// 한 줄 안의 강조 구간
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HighlightSpan {
@@ -553,6 +570,22 @@ mod tests {
             let spans = hl.highlight_visible_line(&pt, 0, first);
             assert!(!spans.is_empty(), "{lang_id} 강조 결과 비어 있음");
         }
+    }
+
+    #[test]
+    fn static_highlight_table_matches_engine() {
+        let engine = SyntaxEngine::new();
+        // 내장 언어 표 전체에 대해 정적 판정과 실제 문법 조회 결과를 비교한다
+        for lang in language::LANGUAGES {
+            assert_eq!(
+                supports_highlighting(lang.id),
+                engine.get_syntax(lang.id).is_some(),
+                "{} 의 강조 지원 판정이 실제와 다름",
+                lang.id
+            );
+        }
+        // 표에 내장 언어가 아닌 ID 가 섞이지 않았는지 확인
+        assert!(HIGHLIGHTED_LANGUAGE_IDS.iter().all(|id| language::LANGUAGES.iter().any(|l| l.id == *id)));
     }
 
     #[test]

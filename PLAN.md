@@ -252,7 +252,7 @@ MDX/
 ### Phase 11 — 배포 및 품질 (D-11, D-14 확정)
 - [x] 11.1 `dist.bat` / `dist.sh` 골격 — Windows x64 에서 zip 생성 확인
 - [x] 11.2 Windows ARM64 배포판 검증 (x64 PC 교차 빌드 / ARM64 PC 기본 빌드) — `scripts\dist.bat arm64` 로 `dist\mdx-0.1.0-windows-arm64.zip` 생성 검증
-- [ ] 11.3 Linux x86-64 배포판 검증 (GUI 의존 패키지 목록 정리) — 의존 패키지 목록·`.desktop`·CI·`x86_64-unknown-linux-gnu` `clippy` 통과 확인, 실제 Linux 링크/실행은 WSL VM 타임아웃(`ERROR_TIMEOUT`)으로 Linux 호스트/CI 에서 실행 필요
+- [x] 11.3 Linux x86-64 배포판 검증 (GUI 의존 패키지 목록 정리) — WSL(Ubuntu 22.04)에서 `dist.sh` 로 `tar.gz` 생성, X11(Xvfb) 실행 검증, 의존 패키지 목록을 `docs/USER_GUIDE.md` 에 정리. Wayland 세션·실제 데스크톱 환경·리눅스 한글 IME 는 미확인
 - [ ] 11.4 Linux ARM64 → Windows ARM64 교차 빌드 검증 (cargo-xwin) — CI(`.github/workflows/ci.yml`) 및 `scripts/dist.sh` 구성 완료, 실제 Linux ARM64 환경 미보유로 미실행
 - [x] 11.5 라이선스 확정(Apache-2.0), LICENSE 및 THIRD_PARTY_NOTICES 자동 생성 (`scripts/gen_notices.ps1` / `cargo metadata`)
 - [x] 11.6 실행 파일 아이콘/버전 정보 (Windows 리소스 `crates/mdx-app/build.rs`), Linux .desktop 파일 (`assets/mdx.desktop`)
@@ -293,18 +293,19 @@ MDX/
 - [x] 17.1 열린 파일의 탭 목록 영역(배경·테두리)이 가로 방향 전체를 차지하도록 확장 (개별 탭 크기와 좌측 정렬은 유지, Markdown 「문서 / 텍스트」 전환 버튼의 우측 배치도 유지). 사이드바가 열려 있어도 메뉴·툴바처럼 창 전체 폭(사이드바 위까지)을 차지 (D-21 확정)
 - [x] 17.2 상단 메뉴 바로 아래에 가로 전체를 차지하는 툴바 추가: 「새 파일」, 「저장」, 「다른 이름으로 저장」, 「불러오기」 아이콘 버튼 순서로 배치. 높이는 메뉴 줄과 동일. 기존 커맨드(`file.new` / `file.save` / `file.saveAs` / `file.open`)를 재사용하고, 아이콘마다 이름·단축키 툴팁 제공, 밝기/다크 테마 모두에서 식별 가능해야 함
 - [x] 17.3 설정 창을 「일반」, 「글꼴」, 「편집기」, 「Git·MCP」, 「기본 프로그램」(Windows·Linux 공통) 5개 탭으로 분리해 각 영역을 해당 탭에만 표시 (설정 항목의 동작·저장 방식은 유지, 기존 `.md` 기본 프로그램 등록 영역은 「기본 프로그램」 탭으로 이동) (D-22 확정)
-- [ ] 17.4 기본 프로그램 등록 대상 규칙(공통) 및 Windows 파일 연결 모듈(`win_assoc.rs`) 확장: `.md` 전용에서 문법 강조를 지원하는 언어의 확장자로 넓혀 언어 단위 등록·해제·상태 조회 제공
+- [x] 17.4 기본 프로그램 등록 대상 규칙(공통) 및 Windows 파일 연결 모듈(`win_assoc.rs`) 확장: `.md` 전용에서 문법 강조를 지원하는 언어의 확장자로 넓혀 언어 단위 등록·해제·상태 조회 제공
   - 대상: 편집기에서 실제로 강조되는 언어 중 확장자가 있는 언어. 판정은 문법을 컴파일하지 않는 정적 조회로 하고(메모리 제한), 실제 강조 가능 언어와 일치하는지 테스트
   - **OS 가 직접 실행하는 확장자는 목록과 등록에서 제외**: Windows 는 `.bat`, `.cmd`, Linux 는 `.sh`, `.bash`, `.zsh`, `.ksh`. 단 `.js` 는 Windows 에서 직접 실행이 가능하지만 개발자가 자주 쓰는 확장자이므로 예외로 모든 OS 에서 등록 허용 (D-23 확정). 따라서 Windows 에서는 `.sh` 계열, Linux 에서는 `.bat`, `.cmd` 를 등록할 수 있어야 함. 남는 확장자가 없는 언어는 목록에서 숨김 (Windows: Batch, Linux: Shell Script)
+  - `.sqlite` 는 보통 데이터베이스 파일이므로 문법 강조는 유지하고 등록에서만 제외 (D-24 확정)
   - 제외 규칙은 OS 를 인자로 받는 한 곳에 두어 두 OS 규칙을 모두 테스트하고, 화면뿐 아니라 등록 함수에서도 거부
   - 기존 연결 보호: 시스템(`HKEY_CLASSES_ROOT`)에 이미 연결이 있는 확장자는 `.ext` 기본값을 쓰지 않고 후보(`OpenWithProgids`·`Capabilities`)로만 등록 (`UserChoice` 는 우회하지 않고 D-19 의 공식 안내 유지). 후보로만 등록된 확장자(예: `.js`)는 「등록 완료」로 처리하지 말고 Windows 에서 기본 앱을 확정해야 함을 안내
   - 언어별 해제는 해당 언어 항목만 제거하고, 공용 키(`Applications\mdx.exe`, `Capabilities`, `RegisteredApplications`)는 남은 언어가 없을 때만 제거. 기존 `.md` 등록(`MDX.Markdown`)과 호환
   - 격리 레지스트리 단위 테스트 추가 (여러 언어 등록, 일부 해제, 기존 연결 보존)
-- [ ] 17.5 Linux 파일 연결 모듈 추가: 관리자 권한 없이 사용자 영역(XDG)에 언어 단위 등록·해제·상태 조회 제공
+- [x] 17.5 Linux 파일 연결 모듈 추가: 관리자 권한 없이 사용자 영역(XDG)에 언어 단위 등록·해제·상태 조회 제공
   - `.desktop` 항목, `mimeapps.list` 기본 앱 지정, 표준 MIME 유형이 없는 확장자의 유형 정의. 해제 시 MDX 가 추가한 항목만 제거
   - MIME 유형이 제외 대상이나 실행 파일까지 함께 묶는 경우에는 전용 유형을 정의
-  - XDG 경로를 인자로 받는 격리 단위 테스트 (Windows 에서도 실행 가능하게 작성). 실제 데스크톱 동작 확인은 Linux 호스트에서 필요
-- [ ] 17.6 「기본 프로그램」 탭(Windows·Linux): 프로그래밍 언어 목록에서 언어를 선택한 뒤 「기본 프로그램 등록」 버튼으로 해당 언어의 등록 가능한 모든 확장자 등록
+  - XDG 경로를 인자로 받는 격리 단위 테스트 (Windows 에서도 실행 가능하게 작성). 실제 데스크톱 동작 확인은 Linux 호스트에서 필요 — WSL(Ubuntu 22.04)의 GIO 판정·실행까지 확인, GNOME/KDE 등 실제 데스크톱 환경은 미확인
+- [x] 17.6 「기본 프로그램」 탭(Windows·Linux): 프로그래밍 언어 목록에서 언어를 선택한 뒤 「기본 프로그램 등록」 버튼으로 해당 언어의 등록 가능한 모든 확장자 등록
   - 목록은 Markdown 이 최상단, 나머지는 이름순. 항목 텍스트는 좌측 정렬하고 실제 등록될 확장자를 함께 표시
   - 선택한 언어의 등록 상태 표시, 「등록 해제」 유지. 「Windows 기본 앱 설정 열기」는 Windows 에서만 표시
   - `ko`/`en` 다국어 리소스, 두 OS 빌드 경고 0, `README.md`·`docs/USER_GUIDE.md` 갱신
