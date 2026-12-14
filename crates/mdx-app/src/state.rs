@@ -197,6 +197,8 @@ pub struct AppState {
     pub settings_open: bool,
     /// 이미 열려 있는 별도 설정 창을 다시 호출했을 때 포커스를 주기 위한 플래그 (13.1)
     pub settings_focus_requested: bool,
+    /// 마지막으로 편집기 자동 포커스를 판단한 탭 ID. 활성 탭이 이 값과 다르면 새로 포커스를 준다 (16.3)
+    pub editor_focused_tab: Option<u64>,
     /// 설정 창 글꼴 검색 입력어 (13.4)
     pub settings_font_filter: String,
     /// 경량 스캔된 사용 가능 글꼴 목록 (설정 창 최초 열림 시 지연 채움, 13.3)
@@ -306,6 +308,7 @@ impl AppState {
             command_palette_query: String::new(),
             settings_open: false,
             settings_focus_requested: false,
+            editor_focused_tab: None,
             settings_font_filter: String::new(),
             available_fonts: None,
             #[cfg(windows)]
@@ -513,6 +516,8 @@ impl AppState {
         // 이미 열려 있는 파일이면 해당 탭으로 전환
         if let Some(idx) = self.tabs.iter().position(|t| t.path.as_ref() == Some(&canon)) {
             self.active_tab = idx;
+            // 같은 파일을 다시 열어도 바로 입력할 수 있게 자동 포커스를 다시 준다
+            self.editor_focused_tab = None;
             return Ok(());
         }
         let id = self.next_tab_id;
@@ -545,6 +550,17 @@ impl AppState {
             self.git.gutter_cache_key = None;
         }
         Ok(())
+    }
+
+    /// 이번 프레임에 편집기에 자동 포커스를 줄지 판단하고 기록한다. (16.3)
+    ///
+    /// 활성 문서가 바뀐 첫 프레임에만, Markdown 이 아닌 문서에 대해 true 를 반환한다.
+    /// (Markdown 은 기존 「문서 / 텍스트」 모드 동작을 그대로 유지한다)
+    pub fn claim_editor_autofocus(&mut self) -> bool {
+        let Some(tab) = self.tabs.get(self.active_tab) else { return false };
+        let (id, is_markdown) = (tab.id, tab.supports_markdown_modes());
+        let changed = self.editor_focused_tab.replace(id) != Some(id);
+        changed && !is_markdown
     }
 
     /// 폴더(작업 영역) 열기
@@ -1369,9 +1385,7 @@ pub fn build_command_registry() -> CommandRegistry<AppState> {
             let tab = s.current_tab_mut().ok_or_else(|| CommandError::Unavailable("열린 탭 없음".into()))?;
             tab.language = def;
             tab.manual_language = true;
-            if !tab.supports_markdown_modes() {
-                tab.view_mode = ViewMode::Text;
-            }
+            tab.normalize_view_mode();
             tab.highlighter.set_language(&engine, def.id);
             Ok(json!({ "language": def.id }))
         },
@@ -1526,6 +1540,10 @@ pub fn build_command_registry() -> CommandRegistry<AppState> {
             let mode_str = args.get("mode").and_then(Value::as_str).ok_or_else(|| CommandError::InvalidArgs("mode".into()))?;
             let mode = ViewMode::parse(mode_str).ok_or_else(|| CommandError::InvalidArgs("document 또는 text".into()))?;
             let tab = s.current_tab_mut().ok_or_else(|| CommandError::Unavailable("열린 탭 없음".into()))?;
+            // 문서 모드는 Markdown 전용이다. 다른 파일이 읽기 전용으로 바뀌지 않도록 거부한다.
+            if mode == ViewMode::Document && !tab.supports_markdown_modes() {
+                return Err(CommandError::Unavailable("Markdown 파일이 아닙니다".into()));
+            }
             tab.view_mode = mode;
             Ok(json!({ "mode": tab.view_mode.as_str() }))
         },
@@ -1632,6 +1650,58 @@ mod tests {
         let tab_uri = format!("mdx://tab/{}", s.tabs[0].id);
         let read_res = s.read_mcp_resource(&tab_uri).unwrap();
         assert!(read_res[0]["text"].as_str().unwrap().contains("world"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn non_markdown_files_are_immediately_editable() {
+        let reg = build_command_registry();
+        let mut s = AppState::new(false);
+        let dir = std::env::temp_dir().join(format!("mdx_app_editable_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let code = dir.join("main.rs");
+        std::fs::write(&code, "fn main() {}\n").unwrap();
+        let doc = dir.join("note.md");
+        std::fs::write(&doc, "# note\n").unwrap();
+
+        // 시작 시의 빈 새 문서도 자동 포커스 대상이며, 한 번만 준다
+        assert!(s.claim_editor_autofocus());
+        assert!(!s.claim_editor_autofocus());
+
+        s.open_path(&code).unwrap();
+        assert!(s.tabs[0].view_mode.is_editable());
+        assert!(s.claim_editor_autofocus());
+        assert!(!s.claim_editor_autofocus());
+
+        // 이미 열린 파일을 다시 열면 다시 포커스를 준다
+        s.open_path(&code).unwrap();
+        assert!(s.claim_editor_autofocus());
+
+        // 비-Markdown 파일은 문서 모드(읽기 전용)로 바꿀 수 없다
+        assert!(reg.execute(&mut s, ids::MARKDOWN_SET_MODE, json!({ "mode": "document" })).is_err());
+        assert!(s.tabs[0].view_mode.is_editable());
+
+        // Markdown 은 기존대로 문서 모드로 열리고 자동 포커스 대상이 아니다
+        s.open_path(&doc).unwrap();
+        assert_eq!(s.current_tab().unwrap().view_mode, ViewMode::Document);
+        assert!(!s.claim_editor_autofocus());
+        reg.execute(&mut s, ids::MARKDOWN_TOGGLE_MODE, json!({})).unwrap();
+        assert!(!s.claim_editor_autofocus());
+        reg.execute(&mut s, ids::MARKDOWN_TOGGLE_MODE, json!({})).unwrap();
+        assert_eq!(s.current_tab().unwrap().view_mode, ViewMode::Document);
+
+        // 탭을 전환해 비-Markdown 으로 돌아오면 다시 포커스를 준다
+        s.active_tab = 0;
+        assert!(s.claim_editor_autofocus());
+
+        // 문서 모드의 `.md` 를 `.txt` 로 저장하면 편집 가능한 텍스트 모드가 된다
+        s.active_tab = 1;
+        let as_text = dir.join("note.txt");
+        reg.execute(&mut s, ids::FILE_SAVE_AS, json!({ "path": as_text.display().to_string() })).unwrap();
+        assert!(!s.current_tab().unwrap().supports_markdown_modes());
+        assert!(s.current_tab().unwrap().view_mode.is_editable());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

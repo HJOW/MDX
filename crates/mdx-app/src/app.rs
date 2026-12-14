@@ -988,9 +988,15 @@ impl MdxApp {
         let theme = self.state.active_theme().clone();
         let config = self.state.config.clone();
         let syntax_engine = self.state.syntax_engine.clone();
+        // 확인 창이 떠 있는 동안에는 편집기가 키 입력을 받지 않는다
+        let modal_open = self.state.pending_modal.is_some() || self.state.pending_mcp_confirm.is_some();
+        // 새로 열었거나 전환한 비-Markdown 문서는 클릭 없이 바로 입력할 수 있게 한다 (16.3)
+        let request_focus = !modal_open && self.state.claim_editor_autofocus();
         let git_marks = &self.state.git.active_gutter_marks;
         let Some(tab) = self.state.tabs.get_mut(self.state.active_tab) else { return };
         if tab.view_mode == mdx_markdown::ViewMode::Document && tab.supports_markdown_modes() {
+            // 편집기가 화면에서 사라졌으므로, 다시 나타나면 자동 포커스 대상이 된다
+            self.state.editor_focused_tab = None;
             let md_action = show_markdown_view(
                 ui,
                 tab,
@@ -1033,6 +1039,8 @@ impl MdxApp {
                 theme: &theme,
                 config: &config,
                 read_only,
+                request_focus,
+                accept_input: !modal_open,
                 highlight_enabled: true,
                 gutter_mark: Some(&|line| git_marks.get(&line).copied()),
             },

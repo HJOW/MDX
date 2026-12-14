@@ -417,6 +417,8 @@ impl DocumentTab {
             let _ = self.buffer.read_line(0, &mut first_line);
             self.language = language::detect_language(Some(target_path), Some(first_line.as_str()));
         }
+        // `.md` 를 다른 확장자로 저장한 경우 문서 모드(읽기 전용)에 남지 않게 한다
+        self.normalize_view_mode();
         self.buffer.mark_clean();
         self.banner = None;
         Ok(())
@@ -486,6 +488,13 @@ impl DocumentTab {
     /// Markdown 문서 모드/텍스트 모드 탭을 지원하는 파일인지 여부
     pub fn supports_markdown_modes(&self) -> bool {
         supports_document_mode(self.path.as_deref()) || self.language.id == language::MARKDOWN
+    }
+
+    /// Markdown 이 아닌 문서는 항상 편집 가능한 텍스트 모드로 맞춘다. (16.3)
+    pub fn normalize_view_mode(&mut self) {
+        if !self.supports_markdown_modes() {
+            self.view_mode = ViewMode::Text;
+        }
     }
 
     /// 커서/선택 영역을 현재 버퍼 범위 안으로 보정한다.

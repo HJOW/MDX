@@ -38,6 +38,10 @@ pub struct EditorDrawOptions<'a> {
     pub config: &'a AppConfig,
     /// 읽기 전용 여부 (문서 모드 등)
     pub read_only: bool,
+    /// 클릭 없이 바로 입력할 수 있도록 이번 프레임에 편집기에 키보드 포커스를 줄지 여부
+    pub request_focus: bool,
+    /// 키보드/IME 입력 처리 여부 (확인 창이 열려 있으면 뒤쪽 문서가 바뀌지 않도록 false)
+    pub accept_input: bool,
     /// 문법 강조 사용 여부
     pub highlight_enabled: bool,
     /// 줄별 Git 변경 표시 조회 (줄 번호 -> 표시)
@@ -52,6 +56,14 @@ pub struct EditorOutput {
     /// 포커스 보유 여부
     pub has_focus: bool,
 }
+
+/// 편집기가 포커스를 가진 동안 egui 의 포커스 이동에 쓰지 않고 직접 처리할 키
+const EDITOR_KEY_FILTER: egui::EventFilter = egui::EventFilter {
+    tab: true,
+    horizontal_arrows: true,
+    vertical_arrows: true,
+    escape: true,
+};
 
 /// 가상화 텍스트 편집기 위젯을 그린다.
 pub fn show_editor(ui: &mut Ui, doc: &mut DocumentTab, opts: EditorDrawOptions<'_>) -> EditorOutput {
@@ -107,10 +119,9 @@ pub fn show_editor(ui: &mut Ui, doc: &mut DocumentTab, opts: EditorDrawOptions<'
         let content_width = (avail_rect.width() - gutter_w - 14.0).max(120.0);
         // f32 정밀도 한계를 고려한 전체 가상 높이
         let total_height = (total_lines as f32 * row_height).max(avail_rect.height());
-        let (full_rect, response) = ui.allocate_exact_size(
-            Vec2::new(avail_rect.width(), total_height),
-            Sense::click_and_drag(),
-        );
+        let (_, full_rect) = ui.allocate_space(Vec2::new(avail_rect.width(), total_height));
+        // egui 는 화면에 없는 ID 의 포커스를 다음 프레임에 해제하므로, `editor_id` 로 실제 위젯을 등록한다
+        let response = ui.interact(full_rect, editor_id, Sense::click_and_drag());
 
         if response.clicked() || response.drag_started() {
             ui.memory_mut(|m| m.request_focus(editor_id));
@@ -119,8 +130,13 @@ pub fn show_editor(ui: &mut Ui, doc: &mut DocumentTab, opts: EditorDrawOptions<'
         let has_focus = ui.memory(|m| m.has_focus(editor_id));
         output.has_focus = has_focus;
 
-        // 포커스가 있을 때 키보드/IME 입력 처리
+        // 방향키/Tab/Esc 를 눌러도 포커스가 다른 위젯으로 넘어가지 않게 한다
         if has_focus {
+            ui.memory_mut(|m| m.set_focus_lock_filter(editor_id, EDITOR_KEY_FILTER));
+        }
+
+        // 포커스가 있을 때 키보드/IME 입력 처리
+        if has_focus && opts.accept_input {
             let events = ui.input(|i| i.events.clone());
             let modifiers = ui.input(|i| i.modifiers);
             let edit_from_line = doc.selection.anchor.line.min(doc.selection.head.line);
@@ -176,7 +192,8 @@ pub fn show_editor(ui: &mut Ui, doc: &mut DocumentTab, opts: EditorDrawOptions<'
         let (sel_start, sel_end) = doc.selection.ordered();
         let text_origin_x = gutter_rect.max.x + 8.0 - doc.scroll_x;
         let pointer_pos = ui.input(|i| i.pointer.interact_pos());
-        let is_primary_clicked = response.clicked();
+        // 포커스 상태의 Space/Enter 는 `clicked()` 로도 잡히므로 마우스 클릭만 위치 지정에 쓴다
+        let is_primary_clicked = response.clicked_by(egui::PointerButton::Primary);
         let is_double_clicked = response.double_clicked();
         let is_triple_clicked = response.triple_clicked();
         let is_dragged = response.dragged();
@@ -472,6 +489,13 @@ pub fn show_editor(ui: &mut Ui, doc: &mut DocumentTab, opts: EditorDrawOptions<'
     });
 
     let _ = scroll_out;
+
+    // 입력 처리가 끝난 뒤에 포커스를 준다. 이번 프레임의 키 입력(Ctrl+Tab 등)은 이전 화면의 것이다.
+    if opts.request_focus {
+        ui.memory_mut(|m| m.request_focus(editor_id));
+        // 커서와 IME 후보 창 위치가 바로 반영되도록 한 번 더 그린다
+        ui.ctx().request_repaint();
+    }
     output
 }
 
@@ -616,7 +640,8 @@ fn process_editor_events(
                         replace_selection_with(doc, &nl);
                         changed = true;
                     }
-                    Key::Tab if !read_only && handle_tab_key(doc, shift, config) => {
+                    // Ctrl+Tab 은 탭 전환 단축키이므로 들여쓰기하지 않는다
+                    Key::Tab if !read_only && !ctrl && handle_tab_key(doc, shift, config) => {
                         changed = true;
                     }
                     _ => {}
@@ -1001,7 +1026,10 @@ fn next_word_boundary(s: &str, byte_idx: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::tab_insertion_unit;
+    use super::{EditorDrawOptions, show_editor, tab_insertion_unit};
+    use crate::state::AppState;
+    use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Vec2};
+    use mdx_core::buffer::TextBuffer;
     use mdx_core::config::{AppConfig, MAX_TAB_SIZE};
 
     #[test]
@@ -1022,5 +1050,169 @@ mod tests {
 
         config.tab_size = MAX_TAB_SIZE + 10;
         assert_eq!(tab_insertion_unit(&config).len(), MAX_TAB_SIZE);
+    }
+
+    /// 편집기에 프레임 단위로 입력을 넣어 보는 시험 도구
+    struct Harness {
+        ctx: egui::Context,
+        state: AppState,
+        /// 다음 프레임에 자동 포커스를 요청할지 여부
+        request_focus: bool,
+        /// 키 입력 처리 여부
+        accept_input: bool,
+    }
+
+    impl Harness {
+        /// 본문이 `text` 인 새 문서 하나로 시작한다.
+        fn new(text: &str) -> Self {
+            let mut state = AppState::new(false);
+            state.tabs[0].buffer.insert(0, text).unwrap();
+            Harness { ctx: egui::Context::default(), state, request_focus: false, accept_input: true }
+        }
+
+        /// 한 프레임을 그린다.
+        fn frame(&mut self, modifiers: Modifiers, mut events: Vec<Event>) {
+            events.insert(0, Event::ModifiersChanged(modifiers));
+            let theme = self.state.active_theme().clone();
+            let config = self.state.config.clone();
+            let doc = &mut self.state.tabs[0];
+            let request_focus = std::mem::take(&mut self.request_focus);
+            let accept_input = self.accept_input;
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = self.ctx.run_ui(input, |ui| {
+                show_editor(
+                    ui,
+                    doc,
+                    EditorDrawOptions {
+                        theme: &theme,
+                        config: &config,
+                        read_only: false,
+                        request_focus,
+                        accept_input,
+                        highlight_enabled: true,
+                        gutter_mark: None,
+                    },
+                );
+            });
+            out.textures_delta.clear();
+        }
+
+        /// 아무 입력 없는 프레임을 몇 번 그린다.
+        fn idle(&mut self) {
+            for _ in 0..3 {
+                self.frame(Modifiers::NONE, vec![]);
+            }
+        }
+
+        /// 글자를 하나씩 별도 프레임으로 입력한다.
+        fn type_text(&mut self, text: &str) {
+            for c in text.chars() {
+                self.frame(Modifiers::NONE, vec![Event::Text(c.to_string())]);
+                self.idle();
+            }
+        }
+
+        /// 키를 한 번 누른다.
+        fn press(&mut self, key: Key, modifiers: Modifiers) {
+            let ev = Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+            self.frame(modifiers, vec![ev]);
+            self.idle();
+        }
+
+        /// 지정 위치를 마우스로 클릭한다.
+        fn click(&mut self, pos: Pos2) {
+            let button = |pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            self.frame(Modifiers::NONE, vec![Event::PointerMoved(pos)]);
+            self.frame(Modifiers::NONE, vec![button(true)]);
+            self.frame(Modifiers::NONE, vec![button(false)]);
+            self.idle();
+        }
+
+        /// 현재 본문
+        fn text(&self) -> String {
+            self.state.tabs[0].buffer.to_full_string().unwrap()
+        }
+    }
+
+    #[test]
+    fn focus_stays_after_click_so_typing_continues() {
+        let mut h = Harness::new("");
+        h.idle();
+        h.type_text("x");
+        assert_eq!(h.text(), "", "클릭도 자동 포커스도 없으면 입력되지 않는다");
+
+        h.click(Pos2::new(300.0, 10.0));
+        h.type_text("abcd");
+        assert_eq!(h.text(), "abcd");
+    }
+
+    #[test]
+    fn requested_focus_accepts_typing_and_ime_without_click() {
+        let mut h = Harness::new("");
+        h.request_focus = true;
+        // 포커스를 주는 프레임의 입력은 이전 화면의 것이므로 처리하지 않는다
+        h.frame(Modifiers::NONE, vec![Event::Text("z".to_string())]);
+        h.idle();
+        assert_eq!(h.text(), "");
+
+        h.type_text("ab");
+        h.frame(Modifiers::NONE, vec![Event::Ime(egui::ImeEvent::Commit("한글".to_string()))]);
+        h.idle();
+        assert_eq!(h.text(), "ab한글");
+    }
+
+    #[test]
+    fn editing_keys_stay_in_editor() {
+        let mut h = Harness::new("one\ntwo");
+        h.request_focus = true;
+        h.idle();
+
+        h.press(Key::ArrowDown, Modifiers::NONE);
+        h.press(Key::ArrowRight, Modifiers::NONE);
+        h.press(Key::Escape, Modifiers::NONE);
+        h.press(Key::Tab, Modifiers::NONE);
+        h.type_text("!");
+        let indent = tab_insertion_unit(&h.state.config);
+        assert_eq!(h.text(), format!("one\nt{indent}!wo"));
+    }
+
+    #[test]
+    fn ctrl_tab_and_space_do_not_disturb_document() {
+        let mut h = Harness::new("hello\nworld");
+        h.request_focus = true;
+        h.idle();
+
+        h.press(Key::Tab, Modifiers::CTRL);
+        assert_eq!(h.text(), "hello\nworld");
+
+        // 마우스가 둘째 줄 위에 있어도 Space 는 커서 위치를 옮기지 않는다
+        h.frame(Modifiers::NONE, vec![Event::PointerMoved(Pos2::new(300.0, 30.0))]);
+        h.press(Key::Space, Modifiers::NONE);
+        h.type_text(" ");
+        assert_eq!(h.text(), " hello\nworld");
+    }
+
+    #[test]
+    fn input_is_ignored_while_not_accepting() {
+        let mut h = Harness::new("");
+        h.request_focus = true;
+        h.idle();
+
+        h.accept_input = false;
+        h.type_text("x");
+        assert_eq!(h.text(), "");
+
+        h.accept_input = true;
+        h.type_text("y");
+        assert_eq!(h.text(), "y");
     }
 }

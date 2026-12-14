@@ -18,6 +18,43 @@
 
 ---
 
+## 2026-12-14 — Markdown 이외 파일은 열자마자 바로 편집 (Phase 16.3)
+
+### 작업 내용
+1. **원인**: 편집 영역의 egui Id(`editor_id`)가 실제 위젯에 연결되어 있지 않아, 클릭으로 준 포커스를 egui 가 다음 프레임에 회수했다. 헤드리스 재현에서 클릭 후 한 글자만 입력되고 포커스가 사라지는 것을 확인. `ui.interact(rect, editor_id, ..)` 로 연결해 해결.
+2. **자동 포커스**: Markdown 이 아닌 파일과 새 파일은 열거나 탭을 전환하면 클릭 없이 입력할 수 있다 (`AppState::claim_editor_autofocus`). 확인 모달이 떠 있으면 포커스를 가져오지 않는다.
+3. **포커스가 유지되면서 드러난 문제 수정**
+   - 방향키·Tab·Esc 가 포커스를 다른 위젯으로 옮기지 않도록 잠금 (`EDITOR_KEY_FILTER`).
+   - Ctrl+Tab 이 들여쓰기를 넣지 않도록 제외.
+   - Space/Enter 의 egui 가짜 클릭으로 커서가 마우스 위치로 튀지 않도록 `clicked_by(Primary)` 사용.
+   - 확인 모달 뒤의 문서에 입력되지 않도록 `accept_input` 옵션 추가.
+4. **비 Markdown 파일이 읽기 전용에 갇히는 경로 차단** (`DocumentTab::normalize_view_mode`)
+   - 문서 모드의 `.md` 를 `.txt` 등으로 「다른 이름으로 저장」, 또는 언어를 수동 변경한 경우 텍스트 모드로 전환.
+   - `markdown.setMode` 명령/MCP 는 비 Markdown 파일의 문서 모드 요청을 거부.
+5. Markdown 파일의 「문서 / 텍스트」 동작은 그대로다 (열면 문서 모드, 텍스트 모드 전환 후에는 클릭하여 입력).
+6. `docs/USER_GUIDE.md` 에 「바로 입력」 안내 추가.
+
+### 변경 파일
+- `crates/mdx-app/src/app.rs`, `document.rs`, `editor_widget.rs`, `state.rs`
+- `docs/USER_GUIDE.md`, `PLAN.md`, `HISTORY.md`
+
+### 검증
+- `cargo test --workspace`: 98개 통과, 실패 0. 신규 테스트는 `editor_widget` 5개, `state` 1개.
+- 수정 일부(위젯 Id 연결, `clicked_by`, Ctrl+Tab 제외)를 임시로 되돌리면 `editor_widget` 신규 테스트 5개가 모두 실패함을 확인한 뒤 원복.
+- `cargo clippy --workspace --all-targets -- -D warnings` (Windows): 경고 0.
+- **Linux 타깃 `clippy` 는 실행하지 못함**: 이 PC 툴체인에 `x86_64-unknown-linux-gnu` 표준 라이브러리가 설치되어 있지 않음 (설치 목록은 `x86_64-pc-windows-msvc` 뿐). 이번 diff 에는 OS 별 조건부 컴파일 코드가 없음.
+- 실행 확인: `mdx.exe --measure-mem 1.5` — `AGENTS.md` private 60.74MB, `Cargo.toml` private 56.73MB (renderer=glow), 정상 종료.
+- 참고: 첫 `cargo test --workspace` 는 `mdx_core` 테스트 실행 파일이 로딩 단계(시스템 DLL 만 로드, CPU 0초)에서 1시간 40분간 멈춰 중지했다. 재실행은 12초 만에 통과했으며, 멈춘 원인은 확인하지 못함.
+
+### 인수인계 사항
+- 실제 창에서의 **한글 IME 조합 입력**은 헤드리스로 확인할 수 없어 수동 확인이 필요하다.
+- 자동 포커스는 파일 열기·탭 전환 때만 동작한다. 줄 이동, 메뉴, 스크롤바 등을 누른 뒤에는 편집 영역을 다시 클릭해야 한다.
+- 기존 특이 동작(미수정): Ctrl+K 조합은 O/Esc 를 누를 때까지 대기 상태로 남는다. O 보다 Ctrl 을 먼저 떼면 폴더 열기 창이 뜨면서 편집기에 "o" 도 입력되고, 실수로 Ctrl+K 를 누른 뒤 처음 친 "o" 는 폴더 열기 창을 띄운다. 포커스가 유지되게 되어 전보다 눈에 띌 수 있다.
+- Linux 타깃 검사를 다시 하려면 `rustup target add x86_64-unknown-linux-gnu` 가 필요하다.
+- 남은 미완료 항목은 `11.3`, `11.4` (Linux 호스트 필요) 뿐이다.
+
+---
+
 ## 2026-12-14 — Tab 입력 시 대체 공백 개수 설정 지원 (Phase 16.2)
 
 ### 작업 내용
