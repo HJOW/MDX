@@ -18,6 +18,32 @@
 
 ---
 
+## 2026-12-14 — 최초 실행 기본 글꼴 자동 선택 (Phase 18.4)
+
+### 작업 내용
+1. **최초 실행 판정**: 설정 파일(`config.toml`)이 아직 없는 경우에만 자동 글꼴 정책을 실행한다. 결과를 즉시 설정 파일에 저장하므로 이후 실행에서는 시스템 글꼴 목록이나 로캘이 바뀌어도 사용자가 고른 글꼴·「시스템 기본값」 설정을 덮어쓰지 않는다.
+2. **우선순위**: 시스템 로캘이 한국어 또는 영어일 때 `D2Coding` → `NanumGothicCoding` → `Consolas` 순서로 설치 후보를 검사한다.
+3. **고정폭 폴백**: 세 글꼴이 없으면 고정폭 글꼴을 선택한다. Linux 는 `fc-list %{spacing}` 메타데이터를 사용하고, `fc-list`/Windows 레지스트리/폴더 스캔에서 명시 spacing 을 얻지 못하면 `Mono`, `Code`, `Courier`, `Fixed` 등 패밀리 이름으로 보수 판정한다. 후보가 없으면 `font_family = None` 인 시스템 기본 글꼴을 사용한다.
+4. 기존 `discover_available_fonts` 의 파일 이름·경로·페이스 인덱스만 읽는 경량 스캔을 재사용하고, 선택된 글꼴 파일만 `configure_fonts` 에서 한 개 읽어 `Monospace`/`Proportional` 최우선으로 적용한다.
+5. 선택 알고리즘을 `choose_initial_font_family` 순수 함수로 분리하고 한국어/영어, 3단계 우선순위, 고정폭 폴백, 후보 없음, 다른 언어, 기존 설정 보존을 단위 테스트했다.
+6. `README.md` 와 `docs/USER_GUIDE.md` 에 최초 실행 정책과 이후 사용자 설정 보존을 문서화했다.
+
+### 변경 파일
+- 수정: `crates/mdx-app/src/{app.rs,fonts.rs}`, `README.md`, `docs/USER_GUIDE.md`, `PLAN.md`, `HISTORY.md`
+
+### 검증
+- `cargo test -p mdx-app fonts::tests --lib`: 5개 통과, 실패 0.
+- `cargo test -p mdx-app -p mdx-core --lib`: 116개 통과, 실패 0.
+- `cargo clippy -p mdx-app --all-targets -- -D warnings`: 경고 0.
+- Linux `cargo check -p mdx-app --target x86_64-unknown-linux-gnu`: 통과.
+- `git diff --check`: 오류 없음.
+
+### 인수인계 사항
+- 최초 실행 자동 선택은 설정 파일 부재를 유일한 판정 기준으로 사용한다. 기존 `config.toml` 이 있으면 `font_family` 가 `None` 이어도 사용자가 「시스템 기본값」을 선택한 것으로 보고 재선택하지 않는다.
+- 자동 선택은 글꼴 파일 바이트를 모두 읽지 않는다. 전체 시스템 폰트 메타데이터만 경량 스캔하고 실제 선택 파일 1개만 현재 글꼴 적용 과정에서 로드한다.
+
+---
+
 ## 2026-12-14 — 미저장 새 문서 메모 복원 (Phase 18.3)
 
 ### 작업 내용

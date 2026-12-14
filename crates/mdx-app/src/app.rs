@@ -17,7 +17,9 @@ use serde_json::{Value, json};
 
 use crate::document::DocBanner;
 use crate::editor_widget::{EditorDrawOptions, show_editor};
-use crate::fonts::{apply_egui_theme, configure_fonts, to_color32};
+use crate::fonts::{
+    apply_egui_theme, choose_initial_font_family, configure_fonts, discover_available_fonts, to_color32,
+};
 use crate::markdown_view::{MarkdownAction, show_markdown_view};
 use crate::platform;
 use crate::print_bridge::{PrintPreviewState, build_print_pages, show_print_preview_modal};
@@ -120,6 +122,8 @@ impl MdxApp {
             .unwrap_or(false);
 
         let mut state = AppState::new(os_dark);
+        let first_run = !state.paths.config_file.exists();
+        let system_locale = crate::platform::system_locale();
         if state.config.memo_enabled {
             match state.restore_memos() {
                 Ok((count, warnings)) => {
@@ -135,12 +139,24 @@ impl MdxApp {
         }
         let bundled_fonts = crate::settings_ui::bundled_fonts_dir();
         let user_fonts = Some(state.paths.config_dir.join("fonts"));
+        if first_run {
+            state.available_fonts = Some(discover_available_fonts(bundled_fonts.as_deref(), user_fonts.as_deref()));
+            if let Some(selected) =
+                choose_initial_font_family(true, system_locale.as_deref(), None, state.available_fonts.as_deref().unwrap())
+            {
+                state.config.font_family = selected;
+            }
+            // 설정 파일 자체를 최초 실행 판정 표지로 사용해 다음 실행에서 사용자 글꼴을 절대 덮어쓰지 않는다.
+            if let Err(error) = state.config.save(&state.paths.config_file) {
+                state.notify(format!("최초 실행 글꼴 설정 저장 실패: {error}"));
+            }
+        }
         if let Some(warn) = configure_fonts(
             &cc.egui_ctx,
             bundled_fonts.as_deref(),
             user_fonts.as_deref(),
             state.config.font_family.as_deref(),
-            None,
+            state.available_fonts.as_deref(),
         ) {
             state.notify(warn);
         }

@@ -22,6 +22,75 @@ pub struct FontCandidate {
     pub path: PathBuf,
     /// TrueType Collection(`.ttc`) 내부 페이스 인덱스
     pub ttc_index: u32,
+    /// 글꼴 메타데이터 또는 패밀리 이름으로 확인한 고정폭 여부
+    pub monospace: bool,
+}
+
+/// 최초 실행에서 자동 선택할 대표 고정폭 글꼴 우선순위.
+const FIRST_RUN_FONT_PRIORITY: &[&str] = &["D2Coding", "NanumGothicCoding", "Consolas"];
+
+/// 글꼴명으로 고정폭 계열인지 보수적으로 판정한다. (OS 메타데이터가 없는 폴더 폴백용)
+fn is_monospace_family(family: &str) -> bool {
+    let normalized = family
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .collect::<String>();
+    [
+        "mono",
+        "code",
+        "coding",
+        "courier",
+        "fixed",
+        "terminal",
+        "console",
+        "inconsolata",
+        "fira",
+        "hack",
+        "jetbrains",
+        "iosevka",
+    ]
+    .iter()
+    .any(|marker| normalized.contains(marker))
+}
+
+/// 최초 실행의 글꼴 선택 결과.
+///
+/// 바깥 `Option` 은 자동 선택을 적용하지 않음(`None`)과 최초 실행 처리함(`Some`)을 구분한다.
+/// 안쪽 `Option` 은 설치 글꼴을 선택(`Some`)했는지 시스템 기본값을 유지(`None`)할지 나타낸다.
+pub fn choose_initial_font_family(
+    first_run: bool,
+    locale: Option<&str>,
+    existing_family: Option<&str>,
+    available_fonts: &[FontCandidate],
+) -> Option<Option<String>> {
+    if !first_run
+        || existing_family.is_some_and(|family| !family.trim().is_empty())
+        || !locale.is_some_and(|value| {
+            let lower = value.to_ascii_lowercase();
+            lower.starts_with("ko") || lower.starts_with("en")
+        })
+    {
+        return None;
+    }
+
+    // D2Coding > NanumGothicCoding > Consolas 순서를 후보 목록의 정렬과 독립적으로 유지한다.
+    for preferred in FIRST_RUN_FONT_PRIORITY {
+        if let Some(candidate) = available_fonts
+            .iter()
+            .find(|candidate| candidate.family.eq_ignore_ascii_case(preferred))
+        {
+            return Some(Some(candidate.family.clone()));
+        }
+    }
+
+    // 명시 글꼴이 모두 없으면 OS 가 고정폭으로 표시한 후보나 고정폭 계열 이름을 사용한다.
+    Some(
+        available_fonts
+            .iter()
+            .find(|candidate| candidate.monospace || is_monospace_family(&candidate.family))
+            .map(|candidate| candidate.family.clone()),
+    )
 }
 
 /// 시스템 폰트 폴더와 번들/사용자 `fonts/` 폴더에서 사용 가능한 글꼴 목록을 경량 스캔한다. (PLAN.md 13.3)
@@ -126,6 +195,7 @@ fn find_matching_font(
                 .to_string(),
             path: direct_path.to_path_buf(),
             ttc_index: 0,
+            monospace: is_monospace_family(wanted),
         });
     }
 
@@ -241,6 +311,7 @@ fn add_file_stem_candidate(path: &Path, map: &mut HashMap<String, (u8, FontCandi
     let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { return };
     let cleaned = stem.replace(['_', '-'], " ");
     let (family, style_rank) = normalize_font_registry_name(&cleaned);
+    let monospace = is_monospace_family(&family);
     insert_candidate(
         map,
         base_rank.saturating_add(style_rank),
@@ -248,6 +319,7 @@ fn add_file_stem_candidate(path: &Path, map: &mut HashMap<String, (u8, FontCandi
             family,
             path: path.to_path_buf(),
             ttc_index: 0,
+            monospace,
         },
     );
 }
@@ -360,6 +432,7 @@ fn collect_system_fonts(map: &mut HashMap<String, (u8, FontCandidate)>) {
             let parts: Vec<&str> = base_cleaned.split('&').map(str::trim).filter(|s| !s.is_empty()).collect();
             for (face_idx, part) in parts.iter().enumerate() {
                 let (family, rank) = normalize_font_registry_name(part);
+                let monospace = is_monospace_family(&family);
                 insert_candidate(
                     map,
                     base_rank.max(rank),
@@ -367,6 +440,7 @@ fn collect_system_fonts(map: &mut HashMap<String, (u8, FontCandidate)>) {
                         family,
                         path: file_path.clone(),
                         ttc_index: face_idx as u32,
+                        monospace,
                     },
                 );
             }
@@ -382,7 +456,7 @@ fn collect_system_fonts(map: &mut HashMap<String, (u8, FontCandidate)>) {
 #[cfg(not(windows))]
 fn collect_system_fonts(map: &mut HashMap<String, (u8, FontCandidate)>) {
     if let Ok(out) = std::process::Command::new("fc-list")
-        .args(["--format=%{family[0]}\t%{file}\t%{index}\t%{style[0]}\n"])
+        .args(["--format=%{family[0]}\t%{file}\t%{index}\t%{style[0]}\t%{spacing}\n"])
         .output()
         && out.status.success()
     {
@@ -398,6 +472,7 @@ fn collect_system_fonts(map: &mut HashMap<String, (u8, FontCandidate)>) {
             };
             let ttc_index = cols.next().and_then(|s| s.trim().parse::<u32>().ok()).unwrap_or(0);
             let style = cols.next().unwrap_or("").trim().to_ascii_lowercase();
+            let spacing = cols.next().and_then(|s| s.trim().parse::<i32>().ok()).unwrap_or(0);
             let path = PathBuf::from(file);
             if !is_supported_font_ext(&path) || !path.is_file() {
                 continue;
@@ -418,6 +493,7 @@ fn collect_system_fonts(map: &mut HashMap<String, (u8, FontCandidate)>) {
                     family: family.to_string(),
                     path,
                     ttc_index,
+                    monospace: spacing == 100,
                 },
             );
         }
@@ -506,6 +582,16 @@ pub fn apply_egui_theme(ctx: &egui::Context, theme: &Theme, font_size: f32) {
 mod tests {
     use super::*;
 
+    /// 테스트용 글꼴 후보를 파일 바이트 없이 만든다.
+    fn candidate(family: &str, monospace: bool) -> FontCandidate {
+        FontCandidate {
+            family: family.into(),
+            path: PathBuf::from(format!("{family}.ttf")),
+            ttc_index: 0,
+            monospace,
+        }
+    }
+
     #[test]
     fn normalizes_registry_font_names_and_ranks_regular_first() {
         assert_eq!(normalize_font_registry_name("Consolas (TrueType)"), ("Consolas".into(), 1));
@@ -526,5 +612,58 @@ mod tests {
         #[cfg(windows)]
         assert!(!fonts.is_empty(), "Windows 시스템 글꼴 목록이 1개 이상 발견되어야 함");
         let _ = fonts;
+    }
+
+    #[test]
+    fn first_run_prefers_d2coding_then_nanum_then_consolas() {
+        let all = [
+            candidate("Consolas", true),
+            candidate("NanumGothicCoding", true),
+            candidate("D2Coding", true),
+        ];
+        assert_eq!(
+            choose_initial_font_family(true, Some("ko-KR"), None, &all),
+            Some(Some("D2Coding".into()))
+        );
+        assert_eq!(
+            choose_initial_font_family(true, Some("en-US"), None, &all[0..2]),
+            Some(Some("NanumGothicCoding".into()))
+        );
+        assert_eq!(
+            choose_initial_font_family(true, Some("en-US"), None, &all[..1]),
+            Some(Some("Consolas".into()))
+        );
+    }
+
+    #[test]
+    fn first_run_falls_back_to_monospace_then_system_default() {
+        let mono = [candidate("Arial", false), candidate("DejaVu Sans Mono", true)];
+        assert_eq!(
+            choose_initial_font_family(true, Some("ko-KR"), None, &mono),
+            Some(Some("DejaVu Sans Mono".into()))
+        );
+
+        let proportional = [candidate("Arial", false), candidate("Noto Sans", false)];
+        assert_eq!(
+            choose_initial_font_family(true, Some("en-GB"), None, &proportional),
+            Some(None)
+        );
+    }
+
+    #[test]
+    fn first_run_selection_preserves_existing_settings_and_unsupported_locales() {
+        let fonts = [candidate("D2Coding", true)];
+        assert_eq!(
+            choose_initial_font_family(false, Some("ko-KR"), Some("Custom"), &fonts),
+            None
+        );
+        assert_eq!(
+            choose_initial_font_family(true, Some("ko-KR"), Some("Custom"), &fonts),
+            None
+        );
+        assert_eq!(
+            choose_initial_font_family(true, Some("ja-JP"), None, &fonts),
+            None
+        );
     }
 }
