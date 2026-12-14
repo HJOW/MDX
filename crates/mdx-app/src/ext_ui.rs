@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use eframe::egui::{self, Color32, Key, RichText, ScrollArea, Ui};
+use eframe::egui::{self, Color32, Key, RichText, Ui};
 use mdx_core::buffer::TextBuffer;
 use mdx_core::command::{CommandKind, CommandMeta, CommandRegistry};
 use mdx_core::language;
@@ -261,8 +261,8 @@ fn parse_key_name(name: &str) -> Option<Key> {
     }
 }
 
-/// 사이드바 확장 기능 관리 패널 (`10.5`). 변경이 발생하면 `true`(재로드 필요) 를 반환한다.
-pub fn draw_extensions_sidebar(ui: &mut Ui, state: &mut AppState) -> bool {
+/// 설정 창 확장 기능 관리 패널 (`10.5`). 변경이 발생하면 `true`(재로드 필요) 를 반환한다.
+pub fn draw_extensions_settings(ui: &mut Ui, state: &mut AppState) -> bool {
     let mut need_reload = false;
     let used_mb = state.ext.budget.used() as f64 / (1024.0 * 1024.0);
     let limit_mb = state.ext.budget.limit() as f64 / (1024.0 * 1024.0);
@@ -277,47 +277,45 @@ pub fn draw_extensions_sidebar(ui: &mut Ui, state: &mut AppState) -> bool {
     ui.separator();
 
     let mut toggled_id: Option<(String, bool)> = None;
-    ScrollArea::vertical().show(ui, |ui| {
-        if state.ext.discovered.is_empty() {
-            ui.label("발견된 확장 기능이 없습니다.");
-        }
-        for ext in &state.ext.discovered {
-            let m = &ext.manifest;
-            let mut enabled = !state.config.disabled_extensions.iter().any(|d| d == &m.id);
-            ui.group(|ui| {
-                ui.horizontal(|ui| {
-                    if ui.checkbox(&mut enabled, "").changed() {
-                        toggled_id = Some((m.id.clone(), enabled));
-                    }
-                    ui.strong(&m.name);
-                    ui.small(format!("v{}", m.version));
-                    let badge = if m.main.is_some() { "WASM" } else { "선언형" };
-                    ui.small(RichText::new(badge).color(Color32::from_rgb(100, 175, 235)));
-                });
-                ui.small(RichText::new(&m.id).color(Color32::GRAY));
-                if !m.description.is_empty() {
-                    ui.label(RichText::new(&m.description).small());
+    if state.ext.discovered.is_empty() {
+        ui.label("발견된 확장 기능이 없습니다.");
+    }
+    for ext in &state.ext.discovered {
+        let m = &ext.manifest;
+        let mut enabled = !state.config.disabled_extensions.iter().any(|d| d == &m.id);
+        ui.group(|ui| {
+            ui.horizontal(|ui| {
+                if ui.checkbox(&mut enabled, "").changed() {
+                    toggled_id = Some((m.id.clone(), enabled));
                 }
-                let contrib = format!(
-                    "언어 {}, 문법 {}, 테마 {}, 커맨드 {}, 단축키 {}",
-                    m.contributes.languages.len(),
-                    m.contributes.syntaxes.len(),
-                    m.contributes.themes.len(),
-                    m.contributes.commands.len(),
-                    m.contributes.keybindings.len(),
-                );
-                ui.small(RichText::new(contrib).color(Color32::GRAY));
+                ui.strong(&m.name);
+                ui.small(format!("v{}", m.version));
+                let badge = if m.main.is_some() { "WASM" } else { "선언형" };
+                ui.small(RichText::new(badge).color(Color32::from_rgb(100, 175, 235)));
             });
-        }
-
-        if !state.ext.errors.is_empty() {
-            ui.separator();
-            ui.colored_label(Color32::from_rgb(230, 120, 90), "로드 오류:");
-            for err in &state.ext.errors {
-                ui.small(format!("{}: {}", err.dir.display(), err.message));
+            ui.small(RichText::new(&m.id).color(Color32::GRAY));
+            if !m.description.is_empty() {
+                ui.label(RichText::new(&m.description).small());
             }
+            let contrib = format!(
+                "언어 {}, 문법 {}, 테마 {}, 커맨드 {}, 단축키 {}",
+                m.contributes.languages.len(),
+                m.contributes.syntaxes.len(),
+                m.contributes.themes.len(),
+                m.contributes.commands.len(),
+                m.contributes.keybindings.len(),
+            );
+            ui.small(RichText::new(contrib).color(Color32::GRAY));
+        });
+    }
+
+    if !state.ext.errors.is_empty() {
+        ui.separator();
+        ui.colored_label(Color32::from_rgb(230, 120, 90), "로드 오류:");
+        for err in &state.ext.errors {
+            ui.small(format!("{}: {}", err.dir.display(), err.message));
         }
-    });
+    }
 
     if let Some((id, enable)) = toggled_id {
         if enable {

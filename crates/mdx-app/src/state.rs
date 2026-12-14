@@ -38,8 +38,6 @@ pub enum SidebarTab {
     Search,
     /// Git 소스 제어 (Phase 8)
     Git,
-    /// 확장 기능 관리 (Phase 10)
-    Extensions,
 }
 
 /// 설정 창의 상단 영역 탭 종류
@@ -56,6 +54,8 @@ pub enum SettingsTab {
     GitMcp,
     /// 파일 연결 및 기본 프로그램 설정
     DefaultPrograms,
+    /// 확장 기능 관리
+    Extensions,
 }
 
 /// 지연 로딩 파일 트리 노드 (1.17)

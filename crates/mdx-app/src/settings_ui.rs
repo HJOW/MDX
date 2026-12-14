@@ -23,10 +23,11 @@ const SETTINGS_DEFAULT_WIDTH: f32 = 540.0;
 const SETTINGS_DEFAULT_HEIGHT: f32 = 640.0;
 
 /// 설정 창이 열려 있으면 별도 OS 창으로 렌더링한다. (PLAN.md 13.1, 13.4)
-pub fn show_settings_window(ctx: &egui::Context, state: &mut AppState) {
+pub fn show_settings_window(ctx: &egui::Context, state: &mut AppState) -> bool {
     if !state.settings_open {
-        return;
+        return false;
     }
+    let mut extensions_changed = false;
 
     // 설정 창이 처음 열릴 때 시스템 글꼴 메타데이터를 1회 지연 스캔한다 (시작 속도 영향 없음)
     if state.available_fonts.is_none() {
@@ -52,7 +53,7 @@ pub fn show_settings_window(ctx: &egui::Context, state: &mut AppState) {
                 .collapsible(false)
                 .default_width(SETTINGS_DEFAULT_WIDTH)
                 .show(&sub_ctx, |ui| {
-                    draw_settings_body(ui, state);
+                    extensions_changed |= draw_settings_body(ui, state);
                 });
             if !open {
                 state.settings_open = false;
@@ -70,10 +71,11 @@ pub fn show_settings_window(ctx: &egui::Context, state: &mut AppState) {
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE.fill(panel_fill).inner_margin(egui::Margin::same(14)))
                 .show(ui, |ui| {
-                    draw_settings_body(ui, state);
+                    extensions_changed |= draw_settings_body(ui, state);
                 });
         }
     });
+    extensions_changed
 }
 
 /// 실행 파일 옆 번들 폰트 폴더 경로(`assets/fonts`)를 반환한다.
@@ -83,13 +85,16 @@ pub fn bundled_fonts_dir() -> Option<std::path::PathBuf> {
         .and_then(|p| p.parent().map(|d| d.join("assets").join("fonts")))
 }
 
-/// 설정 창 본문을 5개 탭으로 렌더링하고 변경 시 즉시 저장한다.
-fn draw_settings_body(ui: &mut Ui, state: &mut AppState) {
+/// 설정 창 본문을 6개 탭으로 렌더링하고 변경 시 즉시 저장한다.
+///
+/// 확장 목록·활성 상태가 바뀌면 호출자가 런타임을 다시 로드하도록 `true` 를 반환한다.
+fn draw_settings_body(ui: &mut Ui, state: &mut AppState) -> bool {
     let mut changed = false;
+    let mut extensions_changed = false;
     let mut lang_changed: Option<UiLanguage> = None;
 
     ui.horizontal_wrapped(|ui| {
-        // 고정 순서의 5개 탭 중 현재 선택 항목만 본문에 표시한다.
+        // 고정 순서의 6개 탭 중 현재 선택 항목만 본문에 표시한다.
         ui.selectable_value(
             &mut state.settings_tab,
             SettingsTab::General,
@@ -114,6 +119,11 @@ fn draw_settings_body(ui: &mut Ui, state: &mut AppState) {
             &mut state.settings_tab,
             SettingsTab::DefaultPrograms,
             state.i18n.get("settings_section_default_programs"),
+        );
+        ui.selectable_value(
+            &mut state.settings_tab,
+            SettingsTab::Extensions,
+            state.i18n.get("settings_section_extensions"),
         );
     });
     ui.separator();
@@ -398,6 +408,11 @@ fn draw_settings_body(ui: &mut Ui, state: &mut AppState) {
                 // 기본 프로그램 탭은 언어별 파일 연결 등록을 표시한다.
                 draw_default_programs_tab(ui, state);
             }
+            SettingsTab::Extensions => {
+                // 확장 기능 관리는 사이드바 대신 설정 창에서 활성 상태와 오류를 함께 표시한다.
+                ui.heading(state.i18n.get("settings_section_extensions"));
+                extensions_changed = crate::ext_ui::draw_extensions_settings(ui, state);
+            }
         }
     });
 
@@ -407,6 +422,7 @@ fn draw_settings_body(ui: &mut Ui, state: &mut AppState) {
     if changed {
         let _ = state.config.save(&state.paths.config_file);
     }
+    extensions_changed
 }
 
 /// 언어 목록에서 선택해 기본 프로그램으로 등록·해제하는 탭을 그린다. (PLAN.md 17.6)
@@ -550,7 +566,7 @@ mod tests {
     use crate::state::{AppState, SettingsTab};
     use eframe::egui::{self, Pos2, RawInput, Rect, Vec2};
 
-    /// 설정 탭 5개를 차례로 한 프레임씩 그려 각 분기가 패닉 없이 동작하는지 확인한다.
+    /// 설정 탭 6개를 차례로 한 프레임씩 그려 각 분기가 패닉 없이 동작하는지 확인한다.
     #[test]
     fn renders_every_settings_tab() {
         let mut state = AppState::new(false);
@@ -562,13 +578,16 @@ mod tests {
             SettingsTab::Editor,
             SettingsTab::GitMcp,
             SettingsTab::DefaultPrograms,
+            SettingsTab::Extensions,
         ] {
             state.settings_tab = tab;
             let input = RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 500.0))),
                 ..Default::default()
             };
-            let mut output = ctx.run_ui(input, |ui| draw_settings_body(ui, &mut state));
+            let mut output = ctx.run_ui(input, |ui| {
+                let _ = draw_settings_body(ui, &mut state);
+            });
             output.textures_delta.clear();
         }
     }

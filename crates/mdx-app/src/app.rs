@@ -1232,11 +1232,6 @@ impl MdxApp {
                 SidebarTab::Git,
                 self.state.i18n.get("sidebar_git"),
             );
-            ui.selectable_value(
-                &mut self.state.sidebar_tab,
-                SidebarTab::Extensions,
-                self.state.i18n.get("sidebar_extensions"),
-            );
         });
         ui.separator();
 
@@ -1248,11 +1243,6 @@ impl MdxApp {
                 crate::git_ui::draw_git_sidebar(ui, &mut self.state, &mut deferred_cmd);
                 if let Some((id, args)) = deferred_cmd {
                     self.run_command(&id, args);
-                }
-            }
-            SidebarTab::Extensions => {
-                if crate::ext_ui::draw_extensions_sidebar(ui, &mut self.state) {
-                    crate::ext_ui::reload_extensions(&mut self.state, Some(&mut self.registry));
                 }
             }
         }
@@ -1268,7 +1258,8 @@ impl MdxApp {
             return;
         }
         let mut open_file: Option<PathBuf> = None;
-        egui::ScrollArea::both().show(ui, |ui| {
+        // 내용 폭보다 넓은 사이드바 여백까지 스크롤 영역을 채워 스크롤바를 우측 경계에 붙인다.
+        egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
             if let Some(root) = &mut self.state.file_tree {
                 draw_tree_node(ui, root, &mut open_file);
             }
@@ -1696,7 +1687,9 @@ impl MdxApp {
         }
 
         // 6) 설정 창 — 별도 OS 창(독립 뷰포트, Phase 13)
-        crate::settings_ui::show_settings_window(ctx, &mut self.state);
+        if crate::settings_ui::show_settings_window(ctx, &mut self.state) {
+            crate::ext_ui::reload_extensions(&mut self.state, Some(&mut self.registry));
+        }
 
         // 7) 인쇄 미리보기 창 (7.3)
         if let Some(msg) = show_print_preview_modal(ctx, &mut self.print_preview) {
