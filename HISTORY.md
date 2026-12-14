@@ -18,6 +18,28 @@
 
 ---
 
+## 2026-12-14 — Tab 입력 시 대체 공백 개수 설정 지원 (Phase 16.2)
+
+### 작업 내용
+1. `AppConfig::tab_size` 의 허용 범위를 1~16으로 정의하고, 구버전·외부 TOML 및 저장 시 적용되는 보정 기능을 추가.
+2. 설정 화면의 「Tab 입력 시 공백 삽입」 아래에 공백 개수를 직접 입력하는 `DragValue` 컨트롤을 추가하고, 공백 삽입이 꺼져 있을 때는 비활성화.
+3. 실제 Tab 입력과 선택 줄 들여쓰기, Shift+Tab 내어쓰기가 동일한 보정된 공백 개수를 사용하도록 연결.
+4. 구버전 설정 기본값 4, 사용자 지정 공백 개수의 저장·복원, 범위 밖 값 보정 단위 테스트를 보강하고 `PLAN.md` 의 `16.2`를 완료 처리.
+
+### 변경 파일
+- `crates/mdx-core/src/config.rs`, `crates/mdx-app/src/settings_ui.rs`, `crates/mdx-app/src/editor_widget.rs`
+- `PLAN.md`, `HISTORY.md`
+
+### 검증
+- `cargo test -p mdx-core -p mdx-app` 통과.
+- `cargo clippy -p mdx-app -p mdx-core --all-targets -- -D warnings` 통과.
+
+### 인수인계 사항
+- 다음 작업 단위는 `16.3` (Markdown 이외 파일을 연 즉시 편집 가능하도록 모드 처리 개선)이다.
+- Tab 공백 개수 기본값은 기존 값인 4이며, 외부 설정값은 실제 사용 전에 1~16 범위로 보정된다.
+
+---
+
 ## 2026-12-14 — 언어·글꼴 목록 선택 항목 텍스트 좌측 정렬 (Phase 16.1)
 
 ### 작업 내용

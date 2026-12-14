@@ -24,6 +24,12 @@ pub const DEFAULT_FONT_SIZE: f32 = 14.0;
 /// 기본 탭 너비 (공백 칸 수)
 pub const DEFAULT_TAB_SIZE: usize = 4;
 
+/// 설정 화면에서 선택 가능한 최소 Tab 공백 개수
+pub const MIN_TAB_SIZE: usize = 1;
+
+/// 설정 화면에서 선택 가능한 최대 Tab 공백 개수
+pub const MAX_TAB_SIZE: usize = 16;
+
 /// 렌더러 선택 설정
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -170,13 +176,20 @@ fn system_config_dir() -> PathBuf {
 }
 
 impl AppConfig {
+    /// 외부 TOML 설정값도 포함해 Tab 공백 개수를 안전한 범위로 보정한다.
+    pub fn effective_tab_size(&self) -> usize {
+        self.tab_size.clamp(MIN_TAB_SIZE, MAX_TAB_SIZE)
+    }
+
     /// 지정 경로에서 TOML 설정을 읽는다. 파일이 없으면 기본 설정을 돌려준다.
     pub fn load_or_default(path: &Path) -> Result<Self, String> {
         if !path.exists() {
             return Ok(Self::default());
         }
         let text = std::fs::read_to_string(path).map_err(|e| format!("설정 파일 읽기 실패: {e}"))?;
-        toml::from_str(&text).map_err(|e| format!("설정 파일 구문 오류: {e}"))
+        let mut config: Self = toml::from_str(&text).map_err(|e| format!("설정 파일 구문 오류: {e}"))?;
+        config.tab_size = config.effective_tab_size();
+        Ok(config)
     }
 
     /// 설정을 TOML 파일로 원자적으로 저장한다.
@@ -184,7 +197,9 @@ impl AppConfig {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("설정 폴더 생성 실패: {e}"))?;
         }
-        let text = toml::to_string_pretty(self).map_err(|e| format!("설정 직렬화 실패: {e}"))?;
+        let mut normalized = self.clone();
+        normalized.tab_size = normalized.effective_tab_size();
+        let text = toml::to_string_pretty(&normalized).map_err(|e| format!("설정 직렬화 실패: {e}"))?;
         let tmp = path.with_extension("toml.tmp");
         std::fs::write(&tmp, text).map_err(|e| format!("임시 설정 파일 쓰기 실패: {e}"))?;
         #[cfg(windows)]
@@ -217,6 +232,7 @@ mod tests {
         let cfg = AppConfig {
             font_family: Some("Consolas".into()),
             font_size: 16.0,
+            tab_size: 2,
             word_wrap: true,
             ..Default::default()
         };
@@ -229,6 +245,15 @@ mod tests {
         let legacy = AppConfig::load_or_default(&portable.config_file).unwrap();
         assert_eq!(legacy.font_family, None);
         assert_eq!(legacy.font_size, 15.0);
+        assert_eq!(legacy.tab_size, DEFAULT_TAB_SIZE);
+
+        // 외부에서 잘못 지정한 Tab 공백 개수는 안전한 범위로 보정되어 저장·복원된다
+        std::fs::write(&portable.config_file, "tab_size = 0\n").unwrap();
+        let too_small = AppConfig::load_or_default(&portable.config_file).unwrap();
+        assert_eq!(too_small.tab_size, MIN_TAB_SIZE);
+        too_small.save(&portable.config_file).unwrap();
+        let restored = AppConfig::load_or_default(&portable.config_file).unwrap();
+        assert_eq!(restored.tab_size, MIN_TAB_SIZE);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

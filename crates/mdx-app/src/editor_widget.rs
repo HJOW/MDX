@@ -752,11 +752,8 @@ fn delete_action(doc: &mut DocumentTab) -> bool {
 
 /// Tab / Shift+Tab 들여쓰기 및 내어쓰기
 fn handle_tab_key(doc: &mut DocumentTab, shift: bool, config: &AppConfig) -> bool {
-    let tab_unit = if config.insert_spaces {
-        " ".repeat(config.tab_size.max(1))
-    } else {
-        "\t".to_string()
-    };
+    let tab_unit = tab_insertion_unit(config);
+    let tab_size = config.effective_tab_size();
 
     if !shift && doc.selection.is_empty() {
         replace_selection_with(doc, &tab_unit);
@@ -784,7 +781,10 @@ fn handle_tab_key(doc: &mut DocumentTab, shift: bool, config: &AppConfig) -> boo
             let remove_bytes = if line.starts_with('\t') {
                 1usize
             } else {
-                line.bytes().take(config.tab_size.max(1)).take_while(|&b| b == b' ').count()
+                line.bytes()
+                    .take(tab_size)
+                    .take_while(|&b| b == b' ')
+                    .count()
             };
             if remove_bytes > 0 && doc.buffer.delete(line_off..line_off + remove_bytes as u64).is_ok() {
                 changed = true;
@@ -798,6 +798,15 @@ fn handle_tab_key(doc: &mut DocumentTab, shift: bool, config: &AppConfig) -> boo
         doc.scroll_to_cursor = true;
     }
     changed
+}
+
+/// 설정에 따라 한 번의 Tab 입력에서 삽입할 문자열을 만든다.
+fn tab_insertion_unit(config: &AppConfig) -> String {
+    if config.insert_spaces {
+        " ".repeat(config.effective_tab_size())
+    } else {
+        "\t".to_string()
+    }
 }
 
 /// 좌우 커서 이동
@@ -988,4 +997,30 @@ fn next_word_boundary(s: &str, byte_idx: usize) -> usize {
         }
     }
     i
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tab_insertion_unit;
+    use mdx_core::config::{AppConfig, MAX_TAB_SIZE};
+
+    #[test]
+    fn tab_insertion_uses_configured_space_count_or_tab_character() {
+        let mut config = AppConfig {
+            insert_spaces: true,
+            tab_size: 2,
+            ..Default::default()
+        };
+        assert_eq!(tab_insertion_unit(&config), "  ");
+
+        config.insert_spaces = false;
+        assert_eq!(tab_insertion_unit(&config), "\t");
+
+        config.insert_spaces = true;
+        config.tab_size = 0;
+        assert_eq!(tab_insertion_unit(&config), " ");
+
+        config.tab_size = MAX_TAB_SIZE + 10;
+        assert_eq!(tab_insertion_unit(&config).len(), MAX_TAB_SIZE);
+    }
 }

@@ -5,6 +5,7 @@
 
 use eframe::egui;
 use egui::{Key, RichText, Ui};
+use mdx_core::config::{MAX_TAB_SIZE, MIN_TAB_SIZE};
 use mdx_core::i18n::UiLanguage;
 use mdx_core::theme::ThemePreference;
 
@@ -286,6 +287,21 @@ fn draw_settings_body(ui: &mut Ui, state: &mut AppState) {
         if ui.checkbox(&mut state.config.insert_spaces, "Tab 입력 시 공백 삽입").changed() {
             changed = true;
         }
+        ui.horizontal(|ui| {
+            ui.label("Tab 공백 개수:");
+            if ui
+                .add_enabled(
+                    state.config.insert_spaces,
+                    egui::DragValue::new(&mut state.config.tab_size)
+                        .range(MIN_TAB_SIZE..=MAX_TAB_SIZE)
+                        .speed(0.1)
+                        .suffix("개"),
+                )
+                .changed()
+            {
+                changed = true;
+            }
+        });
         if ui.checkbox(&mut state.config.word_wrap, "긴 줄 자동 줄 바꿈 (Word Wrap)").changed() {
             changed = true;
         }
