@@ -38,10 +38,18 @@ cmd_view_set_language = "Select Language..."
 cmd_view_toggle_sidebar = "Toggle Sidebar"
 cmd_view_command_palette = "Command Palette"
 cmd_view_settings = "Settings"
+cmd_app_license_notices = "Licenses and Third-Party Notices..."
 
 cmd_md_toggle_mode = "Toggle Document/Text Mode"
 cmd_md_print = "Print (A4)..."
 cmd_md_export_pdf = "Export PDF (A4)..."
+
+notices_window_title = "Licenses and Third-Party Notices"
+notices_intro = "These are the MDX license and the original notices for third-party components embedded in the application."
+notices_mdx_license = "MDX License (Apache License 2.0)"
+notices_third_party = "Third-Party Notices"
+notices_copy_all = "Copy All"
+notices_close = "Close"
 
 tab_untitled = "Untitled"
 tab_mode_document = "Document"

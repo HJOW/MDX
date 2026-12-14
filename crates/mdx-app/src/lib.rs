@@ -12,6 +12,7 @@ pub mod fonts;
 pub mod git_ui;
 pub mod linux_assoc;
 pub mod markdown_view;
+pub mod notices;
 pub mod platform;
 pub mod print_bridge;
 pub mod settings_ui;

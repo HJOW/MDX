@@ -263,6 +263,8 @@ pub mod ids {
     pub const WORKBENCH_ACTIVATE_TAB: &str = "workbench.activateTab";
 
     // ── 앱 / 플랫폼 ──
+    /// 프로그램 자체 라이선스와 써드파티 고지 팝업 열기 (Phase 18.2)
+    pub const APP_SHOW_LICENSE_NOTICES: &str = "app.showLicenseNotices";
     /// Windows 전용: `.md` 파일 기본 프로그램으로 등록 (Phase 14)
     pub const APP_REGISTER_MD_ASSOCIATION: &str = "app.registerMdAssociation";
     /// Windows 전용: `.md` 파일 기본 프로그램 등록 해제 (Phase 14)

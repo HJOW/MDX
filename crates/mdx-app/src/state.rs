@@ -213,6 +213,8 @@ pub struct AppState {
     pub command_palette_open: bool,
     pub command_palette_query: String,
     pub settings_open: bool,
+    /// 프로그램 및 써드파티 라이선스 고지 팝업 표시 여부 (Phase 18.2)
+    pub license_notices_open: bool,
     /// 이미 열려 있는 별도 설정 창을 다시 호출했을 때 포커스를 주기 위한 플래그 (13.1)
     pub settings_focus_requested: bool,
     /// 설정 창에서 마지막으로 선택한 탭 (17.3)
@@ -355,6 +357,7 @@ impl AppState {
             command_palette_open: false,
             command_palette_query: String::new(),
             settings_open: false,
+            license_notices_open: false,
             settings_focus_requested: false,
             settings_tab: SettingsTab::General,
             editor_focused_tab: None,
@@ -1560,6 +1563,17 @@ pub fn build_command_registry() -> CommandRegistry<AppState> {
     )
     .unwrap();
 
+    reg.register(
+        CommandMeta::new(ids::APP_SHOW_LICENSE_NOTICES, "라이선스 및 써드파티 고지")
+            .description("MDX Apache-2.0 라이선스와 내장 써드파티 고지 팝업을 연다")
+            .kind(CommandKind::ReadOnly),
+        |s, _| {
+            s.license_notices_open = true;
+            Ok(json!({ "dialog": "licenseNotices", "open": true }))
+        },
+    )
+    .unwrap();
+
     // ── 파일 연결 커맨드 (Phase 14.3, 17.4, 17.5) ──
     // `.md` 전용 커맨드는 기존 MCP 클라이언트 호환을 위해 Windows 에 남긴다
     #[cfg(windows)]
@@ -1834,6 +1848,18 @@ mod tests {
                     json!({ "startLine": 1, "startCol": 0 })] {
             assert!(matches!(reg.execute(&mut s, ids::EDIT_COLUMN_SELECT, bad), Err(CommandError::InvalidArgs(_))));
         }
+    }
+
+    #[test]
+    fn license_notices_command_opens_dialog_and_is_exposed_to_mcp() {
+        let reg = build_command_registry();
+        let mut state = AppState::new(false);
+        let meta = reg.get(ids::APP_SHOW_LICENSE_NOTICES).unwrap();
+        assert!(meta.expose_to_mcp);
+
+        let result = reg.execute(&mut state, ids::APP_SHOW_LICENSE_NOTICES, json!({})).unwrap();
+        assert_eq!(result["dialog"], "licenseNotices");
+        assert!(state.license_notices_open);
     }
 
     #[test]

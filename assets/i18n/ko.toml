@@ -38,10 +38,18 @@ cmd_view_set_language = "언어 지정…"
 cmd_view_toggle_sidebar = "사이드바 표시/숨기기"
 cmd_view_command_palette = "커맨드 팔레트"
 cmd_view_settings = "설정"
+cmd_app_license_notices = "라이선스 및 써드파티 고지…"
 
 cmd_md_toggle_mode = "문서/텍스트 모드 전환"
 cmd_md_print = "인쇄 (A4)…"
 cmd_md_export_pdf = "PDF 로 내보내기 (A4)…"
+
+notices_window_title = "라이선스 및 써드파티 고지"
+notices_intro = "MDX 자체 라이선스와 실행 파일에 포함된 써드파티 구성 요소의 원본 고지입니다."
+notices_mdx_license = "MDX 라이선스 (Apache License 2.0)"
+notices_third_party = "써드파티 고지"
+notices_copy_all = "전체 복사"
+notices_close = "닫기"
 
 tab_untitled = "제목 없음"
 tab_mode_document = "문서"

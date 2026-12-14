@@ -18,6 +18,32 @@
 
 ---
 
+## 2026-12-14 — 프로그램·써드파티 라이선스 고지 팝업 (Phase 18.2)
+
+### 작업 내용
+1. **내장 고지 모듈 (`notices.rs`)**: 저장소 루트의 `LICENSE` 와 자동 생성 `THIRD_PARTY_NOTICES.md` 를 `include_str!` 로 실행 파일에 직접 포함했다. 화면·배포 파일·자동 생성 결과가 서로 다른 사본으로 갈라지지 않는다.
+2. **도움말 팝업**: 「도움말 → 라이선스 및 써드파티 고지…」 메뉴와 닫기 버튼을 추가했다. MDX Apache-2.0 전문은 기본 펼침, 써드파티 고지는 Visual Studio Code/Material Icons/Rust 크레이트 구역별 접힘 헤더와 스크롤 영역으로 표시해 520개 의존성 고지의 배치 부하를 줄였다.
+3. **전체 복사**: MDX 라이선스와 써드파티 고지 전체를 한 번에 클립보드로 복사하는 버튼을 제공했다.
+4. **커맨드/MCP**: `app.showLicenseNotices` 를 `CommandRegistry` 와 MCP 에 노출해 메뉴·커맨드 팔레트·MCP 가 같은 상태 필드를 사용한다.
+5. 한국어·영어 UI 리소스와 `README.md`, `docs/USER_GUIDE.md`, `docs/MCP_SETUP.md` 를 갱신했다.
+
+### 변경 파일
+- 신규: `crates/mdx-app/src/notices.rs`
+- 수정: `crates/mdx-app/src/{app.rs,lib.rs,state.rs}`, `crates/mdx-core/src/command.rs`
+- 수정: `assets/i18n/{ko.toml,en.toml}`, `README.md`, `docs/{USER_GUIDE.md,MCP_SETUP.md}`, `PLAN.md`, `HISTORY.md`
+
+### 검증
+- `cargo test -p mdx-app --lib`: 46개 통과, 실패 0 (고지 원문 포함·egui 실제 프레임 렌더·커맨드/MCP 상태 전환 테스트 포함).
+- `cargo test -p mdx-core i18n`: 2개 통과, 실패 0 (한국어/영어 키 일치 포함).
+- `cargo clippy -p mdx-app -p mdx-core --all-targets -- -D warnings`: 경고 0.
+- `git diff --check`: 오류 없음.
+
+### 인수인계 사항
+- 써드파티 고지는 `scripts/gen_notices.ps1` 로 갱신할 때 빌드에 자동 반영되며, 고지 파일이 바뀌면 원문 포함 회귀 테스트를 다시 실행해야 한다.
+- 라이선스 팝업은 큰 고지 전체를 한꺼번에 펼치지 않고 섹션별로 접어 두며, 「전체 복사」는 표시 상태와 관계없이 모든 원문을 복사한다.
+
+---
+
 ## 2026-12-14 — 수직(세로열) 선택 및 동시 편집 (Phase 18.1)
 
 ### 작업 내용

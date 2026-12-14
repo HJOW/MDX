@@ -769,6 +769,13 @@ impl MdxApp {
                     ui.close();
                 }
             });
+
+            ui.menu_button(i18n.get("menu_help"), |ui| {
+                if ui.button(i18n.get("cmd_app_license_notices")).clicked() {
+                    cmd_to_run = Some((ids::APP_SHOW_LICENSE_NOTICES, json!({})));
+                    ui.close();
+                }
+            });
         });
 
         if let Some((id, args)) = cmd_to_run {
@@ -1398,6 +1405,12 @@ impl MdxApp {
 
     /// 팝업/모달 창들 (저장 확인, 캐릭터셋 선택, 언어 선택, 줄 이동, 커맨드 팔레트, 설정)
     fn draw_modals(&mut self, ctx: &egui::Context) {
+        crate::notices::show_license_notices_modal(
+            ctx,
+            &mut self.state.license_notices_open,
+            &self.state.i18n,
+        );
+
         // 1) 저장 확인 모달 / 표현 불가 문자 저장 확인 모달
         if let Some(modal) = self.state.pending_modal.clone() {
             let mut close_modal = false;
