@@ -4,6 +4,8 @@
 //! - 좌측에 줄 번호 영역(gutter)을 고정 배치한다. (가로 스크롤과 무관하게 유지)
 //! - 마우스 클릭/드래그/더블클릭/트리플클릭, 키보드 이동/선택, Tab/Shift+Tab,
 //!   복사/잘라내기/붙여넣기, 한글 IME 조합(Preedit 밑줄 + 후보 창 위치 지정)을 직접 처리한다.
+//! - 수직(열) 선택 (18.1): `Alt`+드래그 또는 `Alt`+`Shift`+방향키로 직사각형 블록을 고르고,
+//!   입력·삭제·붙여넣기·IME 확정을 블록의 모든 줄에 같은 표시 열로 적용한다. 편집은 `mdx_core::column` 이 맡는다.
 
 use eframe::egui;
 use egui::{
@@ -12,10 +14,11 @@ use egui::{
     text::{CCursor, LayoutJob, TextFormat},
 };
 use mdx_core::buffer::{Position, Selection, TextBuffer};
+use mdx_core::column::{self, ColumnPos, ColumnSelection, MAX_COLUMN};
 use mdx_core::config::AppConfig;
 use mdx_core::theme::Theme;
 
-use crate::document::DocumentTab;
+use crate::document::{DocumentTab, EDITOR_TABS};
 use crate::fonts::to_color32;
 
 /// 편집기 줄 번호 영역의 Git 변경 표시 종류 (Phase 8 연동용)
@@ -84,6 +87,8 @@ pub fn show_editor(ui: &mut Ui, doc: &mut DocumentTab, opts: EditorDrawOptions<'
 
     let editor_id = ui.make_persistent_id(("mdx_editor", doc.id));
     let avail_rect = ui.available_rect_before_wrap();
+    // 실행 취소·찾기·MCP 등 다른 기능이 커서나 문서를 바꿨으면 수직 선택을 끝낸다
+    doc.drop_stale_column_mode();
 
     // 배경 채우기
     ui.painter().rect_filled(avail_rect, CornerRadius::ZERO, bg);
@@ -98,10 +103,10 @@ pub fn show_editor(ui: &mut Ui, doc: &mut DocumentTab, opts: EditorDrawOptions<'
     };
 
     let mut max_line_width = 0.0f32;
-    let mut clicked_pos: Option<Position> = None;
-    let mut double_clicked_pos: Option<Position> = None;
-    let mut triple_clicked_pos: Option<Position> = None;
-    let mut dragged_pos: Option<Position> = None;
+    // 마우스 포인터가 가리키는 (일반 위치, 표시 열 위치)
+    let mut pointer_hit: Option<(Position, ColumnPos)> = None;
+    // 이번 프레임에 드래그가 시작되었다면 눌렀던 지점의 위치
+    let mut origin_hit: Option<(Position, ColumnPos)> = None;
     let mut caret_screen_rect: Option<Rect> = None;
 
     // 외부에서 scroll_to_line 요청이 있으면 해당 줄이 중앙 근처에 오도록 오프셋 계산
@@ -190,13 +195,20 @@ pub fn show_editor(ui: &mut Ui, doc: &mut DocumentTab, opts: EditorDrawOptions<'
         );
 
         let (sel_start, sel_end) = doc.selection.ordered();
+        // 입력 처리를 마친 뒤의 수직 선택 블록 (없으면 일반 선택을 그린다)
+        let column_sel = doc.column_selection();
+        let preedit = doc.ime_preedit.as_deref().filter(|p| !p.is_empty());
         let text_origin_x = gutter_rect.max.x + 8.0 - doc.scroll_x;
         let pointer_pos = ui.input(|i| i.pointer.interact_pos());
+        let press_origin = ui.input(|i| i.pointer.press_origin());
+        let modifiers_now = ui.input(|i| i.modifiers);
         // 포커스 상태의 Space/Enter 는 `clicked()` 로도 잡히므로 마우스 클릭만 위치 지정에 쓴다
         let is_primary_clicked = response.clicked_by(egui::PointerButton::Primary);
         let is_double_clicked = response.double_clicked();
         let is_triple_clicked = response.triple_clicked();
         let is_dragged = response.dragged();
+        let drag_started = response.drag_started();
+        let drag_stopped = response.drag_stopped();
 
         let mut line_buf = String::with_capacity(256);
         let mut cursor_row_rect: Option<Rect> = None;
@@ -264,20 +276,38 @@ pub fn show_editor(ui: &mut Ui, doc: &mut DocumentTab, opts: EditorDrawOptions<'
                 );
             }
 
-            // IME 조합 문자열이 현재 줄 커서 위치에 있으면 시각적으로 끼워 넣어 배치한다
-            let preedit_info = if line_idx == doc.selection.head.line {
-                doc.ime_preedit.as_deref().filter(|s| !s.is_empty())
-            } else {
-                None
+            // 줄 전체가 읽혔는지 (긴 줄 가상화 창이면 false: 줄 끝 뒤 가상 공간을 판정하지 않는다)
+            let line_complete = window_byte_start == 0 && total_line_bytes <= line_buf.len() as u64;
+            // 이 줄에서 수직 선택 블록이 차지하는 범위 (긴 줄을 가로로 가상화한 창에서는 생략)
+            let block_span = column_sel.filter(|c| c.contains_line(line_idx) && window_byte_start == 0).map(|c| {
+                let mut span = column::line_span(&line_buf, c.left(), c.right(), EDITOR_TABS);
+                if !line_complete {
+                    span.pad = 0;
+                    span.end_virtual = 0;
+                }
+                span
+            });
+            // 커서(와 IME 조합 문자열)를 놓을 위치: (줄 버퍼 안 바이트, 줄 끝 뒤 가상 칸 수).
+            // 수직 선택이면 블록의 모든 줄에서 커서 모서리 쪽 경계, 아니면 커서 줄 하나.
+            let caret_at: Option<(usize, u32)> = match (column_sel, block_span) {
+                (Some(c), Some(span)) if c.head.col >= c.anchor.col => Some((span.end, span.end_virtual)),
+                (Some(_), Some(span)) => Some((span.start, span.pad)),
+                (Some(_), None) => None,
+                (None, _) if line_idx == doc.selection.head.line => Some((
+                    (doc.selection.head.column as usize).saturating_sub(window_byte_start).min(line_buf.len()),
+                    0,
+                )),
+                (None, _) => None,
             };
-            let rel_head_col = (doc.selection.head.column as usize)
-                .saturating_sub(window_byte_start)
-                .min(line_buf.len());
-            let display_line: std::borrow::Cow<'_, str> = if let Some(pre) = preedit_info {
-                let mut combined = String::with_capacity(line_buf.len() + pre.len());
-                combined.push_str(&line_buf[..rel_head_col]);
+
+            // IME 조합 문자열은 커서 위치에 시각적으로 끼워 넣어 배치한다 (가상 공간이면 공백을 채운 뒤)
+            let preedit_at = preedit.and(caret_at);
+            let display_line: std::borrow::Cow<'_, str> = if let (Some(pre), Some((at, pad))) = (preedit, preedit_at) {
+                let mut combined = String::with_capacity(line_buf.len() + pad as usize + pre.len());
+                combined.push_str(&line_buf[..at]);
+                combined.extend(std::iter::repeat_n(' ', pad as usize));
                 combined.push_str(pre);
-                combined.push_str(&line_buf[rel_head_col..]);
+                combined.push_str(&line_buf[at..]);
                 std::borrow::Cow::Owned(combined)
             } else {
                 std::borrow::Cow::Borrowed(line_buf.as_str())
@@ -285,7 +315,7 @@ pub fn show_editor(ui: &mut Ui, doc: &mut DocumentTab, opts: EditorDrawOptions<'
 
             // 문법 강조 Span 생성 (없으면 단색, 긴 줄 가상화 구간은 단색으로 제한)
             let job = if opts.highlight_enabled
-                && preedit_info.is_none()
+                && preedit_at.is_none()
                 && window_byte_start == 0
                 && total_line_bytes <= LONG_LINE_WINDOW_BYTES as u64
             {
@@ -308,6 +338,9 @@ pub fn show_editor(ui: &mut Ui, doc: &mut DocumentTab, opts: EditorDrawOptions<'
                 text_origin_x + window_x_shift,
                 row_y + (row_height - galley.size().y) * 0.5,
             );
+
+            // 배치 결과에서 문자 인덱스의 화면 x 좌표
+            let galley_x = |char_idx: usize| galley_pos.x + galley.pos_from_cursor(CCursor::new(char_idx)).min.x;
 
             // 검색 일치 강조 그리기 (1.11)
             if !doc.search_matches.is_empty() {
@@ -340,7 +373,17 @@ pub fn show_editor(ui: &mut Ui, doc: &mut DocumentTab, opts: EditorDrawOptions<'
             }
 
             // 선택 영역 배경 그리기
-            if !doc.selection.is_empty() && line_idx >= sel_start.line && line_idx <= sel_end.line {
+            if let Some(span) = block_span {
+                // 수직 선택 블록: 줄 끝을 넘는 가상 공간은 글자 폭 단위로 이어 그린다
+                if preedit_at.is_none() {
+                    let x1 = galley_x(line_buf[..span.start].chars().count()) + span.pad as f32 * approx_char_w;
+                    let x2 = galley_x(line_buf[..span.end].chars().count()) + span.end_virtual as f32 * approx_char_w;
+                    if x2 > x1 {
+                        let s_rect = Rect::from_min_max(Pos2::new(x1, row_y), Pos2::new(x2, row_y + row_height));
+                        text_painter.rect_filled(s_rect, CornerRadius::ZERO, selection_bg);
+                    }
+                }
+            } else if column_sel.is_none() && !doc.selection.is_empty() && line_idx >= sel_start.line && line_idx <= sel_end.line {
                 let start_byte = if line_idx == sel_start.line {
                     (sel_start.column as usize)
                         .saturating_sub(window_byte_start)
@@ -371,77 +414,120 @@ pub fn show_editor(ui: &mut Ui, doc: &mut DocumentTab, opts: EditorDrawOptions<'
             // 글자 그리기
             text_painter.galley(galley_pos, galley.clone(), fg);
 
-            // IME 조합 밑줄 및 커서 그리기
-            if line_idx == doc.selection.head.line {
-                let base_col = rel_head_col;
-                let pre_chars = preedit_info.map(|p| p.chars().count()).unwrap_or(0);
-                let caret_char_idx = line_buf[..base_col].chars().count() + pre_chars;
-                let caret_x = galley_pos.x + galley.pos_from_cursor(CCursor::new(caret_char_idx)).min.x;
-
-                if let Some(pre) = preedit_info {
-                    let pre_start_x =
-                        galley_pos.x + galley.pos_from_cursor(CCursor::new(line_buf[..base_col].chars().count())).min.x;
+            // IME 조합 밑줄 및 커서 그리기 (수직 선택이면 블록의 모든 줄에 커서를 그린다)
+            if let Some((at, pad)) = caret_at {
+                let base_chars = line_buf[..at].chars().count();
+                let caret_x = if let Some(pre) = preedit {
+                    let pre_start = base_chars + pad as usize;
+                    let pre_start_x = galley_x(pre_start);
+                    let caret_x = galley_x(pre_start + pre.chars().count());
                     let under_y = row_y + row_height - 2.0;
                     text_painter.line_segment(
                         [Pos2::new(pre_start_x, under_y), Pos2::new(caret_x, under_y)],
                         Stroke::new(1.5, to_color32(theme.ui.accent)),
                     );
-                    let _ = pre;
-                }
-
+                    caret_x
+                } else {
+                    galley_x(base_chars) + pad as f32 * approx_char_w
+                };
                 let c_rect = Rect::from_min_size(
                     Pos2::new(caret_x, row_y + 2.0),
                     Vec2::new(2.0, (row_height - 4.0).max(10.0)),
                 );
-                caret_screen_rect = Some(c_rect);
+                if line_idx == doc.selection.head.line {
+                    caret_screen_rect = Some(c_rect);
+                }
                 if has_focus {
                     text_painter.rect_filled(c_rect, CornerRadius::ZERO, cursor_color);
                 }
             }
 
-            // 마우스 클릭/드래그 위치 판정
+            // 마우스 위치 → (일반 위치, 표시 열 위치). 줄 끝 오른쪽은 가상 공간 열로 본다.
+            let locate = |pt: Pos2| -> (Position, ColumnPos) {
+                let rel = Vec2::new((pt.x - galley_pos.x).max(0.0), (pt.y - galley_pos.y).max(0.0));
+                let cc = galley.cursor_from_pos(rel);
+                let rel_byte = byte_offset_for_char_idx(&line_buf, cc.index.into());
+                // 긴 줄 가상화 창은 창 앞부분을 한 바이트 한 칸으로 어림한다 (가로 배치와 같은 기준)
+                let mut col = (window_byte_start as u32)
+                    .saturating_add(column::column_of_byte(&line_buf, rel_byte, EDITOR_TABS));
+                if line_complete && rel.x > galley.size().x {
+                    col = col.saturating_add(((rel.x - galley.size().x) / approx_char_w).round() as u32);
+                }
+                (
+                    Position { line: line_idx, column: (window_byte_start + rel_byte) as u32 },
+                    ColumnPos { line: line_idx, col: col.min(MAX_COLUMN) },
+                )
+            };
+            let in_row = |pt: Pos2| row_y <= pt.y && pt.y < row_y + row_height;
             if let Some(pt) = pointer_pos
-                && row_y <= pt.y
-                && pt.y < row_y + row_height
+                && in_row(pt)
                 && pt.x >= gutter_rect.min.x
             {
-                let rel = Pos2::new((pt.x - galley_pos.x).max(0.0), (pt.y - galley_pos.y).max(0.0));
-                let cc = galley.cursor_from_pos(rel.to_vec2());
-                let byte_col = window_byte_start + byte_offset_for_char_idx(&line_buf, cc.index.into());
-                let pos = Position { line: line_idx, column: byte_col as u32 };
-                if is_triple_clicked {
-                    triple_clicked_pos = Some(pos);
-                } else if is_double_clicked {
-                    double_clicked_pos = Some(pos);
-                } else if is_primary_clicked {
-                    clicked_pos = Some(pos);
-                } else if is_dragged {
-                    dragged_pos = Some(pos);
-                }
+                pointer_hit = Some(locate(pt));
+            }
+            if drag_started
+                && let Some(origin) = press_origin
+                && in_row(origin)
+            {
+                origin_hit = Some(locate(origin));
             }
         }
 
         // 마우스 선택 반영
-        if let Some(pos) = triple_clicked_pos {
+        let (alt, shift) = (modifiers_now.alt, modifiers_now.shift);
+        if is_triple_clicked && let Some((pos, _)) = pointer_hit {
+            doc.exit_column_mode();
             let mut l = String::new();
             let _ = doc.buffer.read_line(pos.line, &mut l);
             doc.selection = Selection {
                 anchor: Position { line: pos.line, column: 0 },
                 head: Position { line: pos.line, column: l.len() as u32 },
             };
-        } else if let Some(pos) = double_clicked_pos {
+        } else if is_double_clicked && let Some((pos, _)) = pointer_hit {
+            doc.exit_column_mode();
             doc.selection = select_word_at(doc, pos);
-        } else if let Some(pos) = clicked_pos {
-            let shift = ui.input(|i| i.modifiers.shift);
-            if shift {
-                doc.selection.head = pos;
+        } else if is_primary_clicked && let Some((pos, cpos)) = pointer_hit {
+            if alt && shift {
+                // Alt+Shift+클릭: 수직 선택 시작 모서리(없으면 현재 커서)부터 클릭 위치까지 블록으로 고른다
+                let anchor = match doc.column_selection() {
+                    Some(c) => c.anchor,
+                    None => column_pos_or_line_start(doc, doc.selection.head),
+                };
+                doc.set_column_selection(ColumnSelection::new(anchor, cpos));
             } else {
-                doc.selection = Selection::caret(pos);
+                doc.exit_column_mode();
+                if shift {
+                    doc.selection.head = pos;
+                } else {
+                    doc.selection = Selection::caret(pos);
+                }
             }
             doc.desired_x = None;
-        } else if let Some(pos) = dragged_pos {
-            doc.selection.head = pos;
-            doc.desired_x = None;
+        } else if is_dragged {
+            if drag_started {
+                // 드래그 시작점을 기억한다 (Shift 를 누르고 시작하면 기존 선택 시작점에서 넓힌다)
+                doc.drag_origin = if shift && !alt {
+                    Some((doc.selection.anchor, column_pos_or_line_start(doc, doc.selection.anchor)))
+                } else {
+                    origin_hit.or(pointer_hit)
+                };
+            }
+            if let Some((pos, cpos)) = pointer_hit {
+                if alt {
+                    // Alt 를 누른 채 드래그: 수직 선택 (드래그 중에 Alt 를 누르면 그때부터 수직 선택)
+                    let anchor = doc.drag_origin.map_or(cpos, |origin| origin.1);
+                    doc.set_column_selection(ColumnSelection::new(anchor, cpos));
+                } else {
+                    // 일반 드래그 (드래그 중에 Alt 를 떼면 일반 선택으로 돌아온다)
+                    doc.column_mode = None;
+                    let anchor = doc.drag_origin.map_or(doc.selection.anchor, |origin| origin.0);
+                    doc.selection = Selection { anchor, head: pos };
+                }
+                doc.desired_x = None;
+            }
+        }
+        if drag_stopped {
+            doc.drag_origin = None;
         }
 
         // IME 후보 창 위치 지정 (Phase 1.4)
@@ -553,7 +639,7 @@ fn process_editor_events(
                         doc.ime_preedit = None;
                         doc.ime_active_range = None;
                     } else {
-                        if !doc.selection.is_empty() && doc.ime_preedit.is_none() {
+                        if doc.ime_preedit.is_none() && has_selected_content(doc) {
                             delete_selection(doc);
                             changed = true;
                         }
@@ -615,6 +701,52 @@ fn process_editor_events(
                 }
                 let shift = km.shift;
                 let ctrl = km.ctrl || km.command;
+
+                // Alt+Shift+방향키/PageUp/PageDown: 수직 선택을 시작하거나 넓힌다
+                if km.alt
+                    && shift
+                    && !ctrl
+                    && let Some((line_delta, col_step)) = column_key_delta(*key, page_lines)
+                {
+                    extend_column_selection(doc, line_delta, col_step);
+                    continue;
+                }
+
+                // 수직 선택 중 키 처리: 편집 키는 블록 전체에 적용하고, 커서 이동 키는 수직 선택을 끝낸 뒤 일반 동작
+                if doc.column_selection().is_some() {
+                    match key {
+                        Key::Escape => {
+                            doc.exit_column_mode();
+                            continue;
+                        }
+                        Key::Backspace if !read_only => {
+                            changed |= doc.column_backspace();
+                            continue;
+                        }
+                        Key::Delete if !read_only => {
+                            changed |= doc.column_delete_forward();
+                            continue;
+                        }
+                        Key::Tab if !read_only && !ctrl && !shift => {
+                            changed |= doc.column_insert(&tab_insertion_unit(config));
+                            continue;
+                        }
+                        // Shift+Tab 은 블록이 걸친 줄 전체를 내어쓴다 (줄 전체 일반 선택으로 바꾼 뒤 아래 일반 동작)
+                        Key::Tab if !ctrl && shift => select_block_lines(doc),
+                        Key::ArrowLeft
+                        | Key::ArrowRight
+                        | Key::ArrowUp
+                        | Key::ArrowDown
+                        | Key::PageUp
+                        | Key::PageDown
+                        | Key::Home
+                        | Key::End
+                        | Key::Enter => doc.exit_column_mode(),
+                        Key::A if ctrl => doc.exit_column_mode(),
+                        _ => {}
+                    }
+                }
+
                 match key {
                     Key::ArrowLeft => move_horizontal(doc, -1, ctrl, shift),
                     Key::ArrowRight => move_horizontal(doc, 1, ctrl, shift),
@@ -653,8 +785,11 @@ fn process_editor_events(
     changed
 }
 
-/// 선택 영역 문자열을 반환한다.
+/// 선택 영역 문자열을 반환한다. 수직 선택이면 블록의 줄들을 문서 줄바꿈으로 이은 글자다.
 pub fn selected_text(doc: &DocumentTab) -> Option<String> {
+    if doc.column_selection().is_some() {
+        return doc.column_text();
+    }
     if doc.selection.is_empty() {
         return None;
     }
@@ -666,8 +801,12 @@ pub fn selected_text(doc: &DocumentTab) -> Option<String> {
     Some(out)
 }
 
-/// 선택 영역을 삭제하고 커서를 시작점으로 맞춘다.
+/// 선택 영역을 삭제하고 커서를 시작점으로 맞춘다. 수직 선택이면 블록 내용을 지운다.
 pub fn delete_selection(doc: &mut DocumentTab) {
+    if doc.column_selection().is_some() {
+        doc.column_delete();
+        return;
+    }
     if doc.selection.is_empty() {
         return;
     }
@@ -680,8 +819,12 @@ pub fn delete_selection(doc: &mut DocumentTab) {
     }
 }
 
-/// 선택 영역을 `text` 로 교체(또는 커서 위치에 삽입)한다.
+/// 선택 영역을 `text` 로 교체(또는 커서 위치에 삽입)한다. 수직 선택이면 블록의 모든 줄에 넣는다.
 pub fn replace_selection_with(doc: &mut DocumentTab, text: &str) {
+    if doc.column_selection().is_some() {
+        doc.column_insert(text);
+        return;
+    }
     if !doc.selection.is_empty() {
         delete_selection(doc);
     }
@@ -699,6 +842,7 @@ pub fn replace_selection_with(doc: &mut DocumentTab, text: &str) {
 
 /// 모두 선택
 pub fn select_all(doc: &mut DocumentTab) {
+    doc.column_mode = None;
     let last_line = doc.buffer.len_lines().unwrap_or(1).saturating_sub(1);
     let mut line = String::new();
     let _ = doc.buffer.read_line(last_line, &mut line);
@@ -706,6 +850,70 @@ pub fn select_all(doc: &mut DocumentTab) {
         anchor: Position { line: 0, column: 0 },
         head: Position { line: last_line, column: line.len() as u32 },
     };
+}
+
+/// 지울 선택 내용이 있는지 (수직 선택은 블록 폭이 있을 때)
+fn has_selected_content(doc: &DocumentTab) -> bool {
+    match doc.column_selection() {
+        Some(block) => !block.is_zero_width(),
+        None => !doc.selection.is_empty(),
+    }
+}
+
+/// 일반 위치의 표시 열 위치. 읽을 수 없으면 줄 맨 앞.
+fn column_pos_or_line_start(doc: &DocumentTab, pos: Position) -> ColumnPos {
+    column::column_pos_of(&doc.buffer, pos, EDITOR_TABS).unwrap_or(ColumnPos { line: pos.line, col: 0 })
+}
+
+/// 수직 선택을 끝내고 블록이 걸친 줄 전체(첫 줄 처음 ~ 마지막 줄 끝)를 일반 선택으로 고른다.
+fn select_block_lines(doc: &mut DocumentTab) {
+    let Some(block) = doc.column_selection() else { return };
+    let mut last = String::new();
+    let _ = doc.buffer.read_line(block.last_line(), &mut last);
+    doc.column_mode = None;
+    doc.selection = Selection {
+        anchor: Position { line: block.first_line(), column: 0 },
+        head: Position { line: block.last_line(), column: last.len() as u32 },
+    };
+}
+
+/// 수직 선택 확장 키의 이동량: (줄 변화, 열 방향 -1/0/+1)
+fn column_key_delta(key: Key, page_lines: u64) -> Option<(i64, i32)> {
+    let page = page_lines.min(i64::MAX as u64) as i64;
+    match key {
+        Key::ArrowUp => Some((-1, 0)),
+        Key::ArrowDown => Some((1, 0)),
+        Key::ArrowLeft => Some((0, -1)),
+        Key::ArrowRight => Some((0, 1)),
+        Key::PageUp => Some((-page, 0)),
+        Key::PageDown => Some((page, 0)),
+        _ => None,
+    }
+}
+
+/// Alt+Shift+방향키로 수직 선택을 시작하거나 커서 모서리를 옮긴다.
+///
+/// 수직 선택이 아니면 현재 선택(또는 커서)을 블록으로 바꿔 시작한다. 좌우 이동은 커서 줄의 문자 경계 단위
+/// (넓은 문자는 2칸)이고, 줄 끝을 넘으면 가상 공간에서 한 칸씩 움직인다.
+fn extend_column_selection(doc: &mut DocumentTab, line_delta: i64, col_step: i32) {
+    let current = doc.column_selection().unwrap_or_else(|| {
+        ColumnSelection::new(
+            column_pos_or_line_start(doc, doc.selection.anchor),
+            column_pos_or_line_start(doc, doc.selection.head),
+        )
+    });
+    let last_line = doc.buffer.len_lines().unwrap_or(1).saturating_sub(1);
+    let mut head = current.head;
+    head.line = head.line.saturating_add_signed(line_delta).min(last_line);
+    if col_step != 0 {
+        // 커서 줄에서 목표 열 근처까지만 읽어 다음/이전 문자 경계를 찾는다
+        let mut prefix = String::new();
+        let want = (head.col as usize).saturating_add(64).saturating_mul(4);
+        let _ = doc.buffer.read_line_window(head.line, 0, want, &mut prefix);
+        head.col = column::step_column(&prefix, head.col, col_step > 0, EDITOR_TABS);
+    }
+    doc.set_column_selection(ColumnSelection::new(current.anchor, head));
+    doc.scroll_to_cursor = true;
 }
 
 /// Backspace 처리
@@ -1028,8 +1236,9 @@ fn next_word_boundary(s: &str, byte_idx: usize) -> usize {
 mod tests {
     use super::{EditorDrawOptions, show_editor, tab_insertion_unit};
     use crate::state::AppState;
-    use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Vec2};
-    use mdx_core::buffer::TextBuffer;
+    use eframe::egui::{self, Event, FontId, Key, Modifiers, OutputCommand, PointerButton, Pos2, RawInput, Rect, Vec2};
+    use mdx_core::buffer::{Position, TextBuffer};
+    use mdx_core::column::{ColumnPos, ColumnSelection};
     use mdx_core::config::{AppConfig, MAX_TAB_SIZE};
 
     #[test]
@@ -1060,6 +1269,8 @@ mod tests {
         request_focus: bool,
         /// 키 입력 처리 여부
         accept_input: bool,
+        /// 마지막으로 클립보드에 복사된 글자
+        copied: Option<String>,
     }
 
     impl Harness {
@@ -1067,7 +1278,7 @@ mod tests {
         fn new(text: &str) -> Self {
             let mut state = AppState::new(false);
             state.tabs[0].buffer.insert(0, text).unwrap();
-            Harness { ctx: egui::Context::default(), state, request_focus: false, accept_input: true }
+            Harness { ctx: egui::Context::default(), state, request_focus: false, accept_input: true, copied: None }
         }
 
         /// 한 프레임을 그린다.
@@ -1099,6 +1310,11 @@ mod tests {
                 );
             });
             out.textures_delta.clear();
+            for cmd in out.platform_output.commands {
+                if let OutputCommand::CopyText(text) = cmd {
+                    self.copied = Some(text);
+                }
+            }
         }
 
         /// 아무 입력 없는 프레임을 몇 번 그린다.
@@ -1141,6 +1357,271 @@ mod tests {
         fn text(&self) -> String {
             self.state.tabs[0].buffer.to_full_string().unwrap()
         }
+
+        /// 줄·표시 열의 화면 좌표 (글자 칸 왼쪽 경계보다 조금 오른쪽, 줄 높이 가운데)
+        fn point(&self, line: u64, col: u32) -> Pos2 {
+            let config = &self.state.config;
+            let font_id = FontId::monospace(config.font_size.clamp(9.0, 36.0));
+            let row_height = (config.font_size * 1.45).round().max(16.0);
+            let char_w = self.ctx.fonts_mut(|f| f.glyph_width(&font_id, '0')).max(6.0);
+            let lines = self.state.tabs[0].buffer.len_lines().unwrap_or(1);
+            let gutter_w = (lines.to_string().len().max(3) as f32 * char_w + 26.0).ceil();
+            Pos2::new(gutter_w + 8.0 + (col as f32 + 0.2) * char_w, (line as f32 + 0.5) * row_height)
+        }
+
+        /// 마우스 왼쪽 버튼으로 `from` 에서 `to` 까지 끈다. 끄는 도중 수정 키는 `moves` 마다 따로 줄 수 있다.
+        fn drag_with(&mut self, from: Pos2, to: Pos2, press_mods: Modifiers, moves: &[Modifiers]) {
+            let button = |pos, pressed, modifiers| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers,
+            };
+            self.frame(press_mods, vec![Event::PointerMoved(from)]);
+            self.frame(press_mods, vec![button(from, true, press_mods)]);
+            // 여러 프레임에 걸쳐 끌어 드래그로 판정되게 한다
+            for (i, mods) in moves.iter().enumerate() {
+                let t = (i + 1) as f32 / moves.len() as f32;
+                self.frame(*mods, vec![Event::PointerMoved(from + (to - from) * t)]);
+            }
+            let last = moves.last().copied().unwrap_or(press_mods);
+            self.frame(last, vec![button(to, false, last)]);
+            self.idle();
+        }
+
+        /// 같은 수정 키를 누른 채 끈다.
+        fn drag(&mut self, from: Pos2, to: Pos2, modifiers: Modifiers) {
+            self.drag_with(from, to, modifiers, &[modifiers; 4]);
+        }
+
+        /// 현재 수직 선택 블록
+        fn block(&self) -> Option<ColumnSelection> {
+            self.state.tabs[0].column_selection()
+        }
+    }
+
+    /// 수직 선택 블록 (줄, 열, 줄, 열)
+    fn block(l1: u64, c1: u32, l2: u64, c2: u32) -> ColumnSelection {
+        ColumnSelection::new(ColumnPos { line: l1, col: c1 }, ColumnPos { line: l2, col: c2 })
+    }
+
+    #[test]
+    fn alt_drag_selects_block_and_typing_fills_every_line() {
+        let mut h = Harness::new("abcdef\nab\nabcdef\nxyz");
+        h.request_focus = true;
+        h.idle();
+
+        h.drag(h.point(0, 2), h.point(2, 4), Modifiers::ALT);
+        assert_eq!(h.block(), Some(block(0, 2, 2, 4)));
+
+        // Alt 를 뗀 뒤에도 블록이 유지되어 입력이 모든 줄에 들어간다 (짧은 줄은 걸친 부분만 바뀜)
+        h.type_text("X");
+        assert_eq!(h.text(), "abXef\nabX\nabXef\nxyz");
+        h.type_text("Y");
+        assert_eq!(h.text(), "abXYef\nabXY\nabXYef\nxyz");
+        assert_eq!(h.block(), Some(block(0, 4, 2, 4)));
+
+        // 이어진 입력은 실행 취소 한 번에 모두 돌아가고, 수직 선택은 끝난다
+        h.state.tabs[0].buffer.undo().unwrap();
+        h.idle();
+        assert_eq!(h.text(), "abcdef\nab\nabcdef\nxyz");
+        assert_eq!(h.block(), None);
+        h.state.tabs[0].buffer.redo().unwrap();
+        assert_eq!(h.text(), "abXYef\nabXY\nabXYef\nxyz");
+    }
+
+    #[test]
+    fn vertical_alt_drag_past_line_ends_pads_short_and_empty_lines() {
+        let mut h = Harness::new("abcdef\n\nab\nuntouched");
+        h.request_focus = true;
+        h.idle();
+
+        h.drag(h.point(0, 4), h.point(2, 4), Modifiers::ALT);
+        assert_eq!(h.block(), Some(block(0, 4, 2, 4)));
+        h.type_text("|");
+        assert_eq!(h.text(), "abcd|ef\n    |\nab  |\nuntouched");
+
+        // Backspace 는 방금 넣은 글자를 모든 줄에서 지운다 (채운 공백은 남음)
+        h.press(Key::Backspace, Modifiers::NONE);
+        assert_eq!(h.text(), "abcdef\n    \nab  \nuntouched");
+        // 블록 열 앞에 글자가 없는 줄(가상 공간)은 건드리지 않는다
+        h.state.tabs[0].set_column_selection(block(0, 6, 2, 6));
+        h.press(Key::Backspace, Modifiers::NONE);
+        assert_eq!(h.text(), "abcde\n    \nab  \nuntouched");
+    }
+
+    #[test]
+    fn releasing_alt_during_drag_returns_to_normal_selection() {
+        let mut h = Harness::new("abcdef\nabcdef\nabcdef");
+        h.request_focus = true;
+        h.idle();
+
+        let alt = Modifiers::ALT;
+        let none = Modifiers::NONE;
+        h.drag_with(h.point(0, 1), h.point(2, 3), alt, &[alt, alt, none, none]);
+        assert_eq!(h.block(), None);
+        let sel = h.state.tabs[0].selection;
+        assert_eq!(sel.anchor, Position { line: 0, column: 1 });
+        assert_eq!(sel.head, Position { line: 2, column: 3 });
+
+        // 반대로 드래그 도중 Alt 를 누르면 그때부터 수직 선택이 된다
+        h.drag_with(h.point(0, 1), h.point(2, 3), none, &[none, alt, alt]);
+        assert_eq!(h.block(), Some(block(0, 1, 2, 3)));
+    }
+
+    #[test]
+    fn plain_drag_starts_at_press_point() {
+        let mut h = Harness::new("abcdef\nabcdef");
+        h.request_focus = true;
+        h.idle();
+
+        h.click(h.point(1, 5));
+        h.drag(h.point(0, 1), h.point(0, 4), Modifiers::NONE);
+        let sel = h.state.tabs[0].selection;
+        assert_eq!((sel.anchor, sel.head), (Position { line: 0, column: 1 }, Position { line: 0, column: 4 }));
+
+        // Shift 를 누르고 끌면 기존 선택 시작점에서 넓힌다
+        h.drag(h.point(1, 2), h.point(1, 3), Modifiers::SHIFT);
+        let sel = h.state.tabs[0].selection;
+        assert_eq!((sel.anchor, sel.head), (Position { line: 0, column: 1 }, Position { line: 1, column: 3 }));
+    }
+
+    #[test]
+    fn normal_click_escape_and_arrows_end_column_mode() {
+        let mut h = Harness::new("abc\nabc\nabc");
+        h.request_focus = true;
+        h.idle();
+
+        h.drag(h.point(0, 1), h.point(2, 1), Modifiers::ALT);
+        assert!(h.block().is_some());
+        h.click(h.point(1, 2));
+        assert_eq!(h.block(), None);
+        h.type_text("!");
+        assert_eq!(h.text(), "abc\nab!c\nabc");
+
+        h.drag(h.point(0, 1), h.point(2, 1), Modifiers::ALT);
+        h.press(Key::Escape, Modifiers::NONE);
+        assert_eq!(h.block(), None);
+        h.type_text("?");
+        assert_eq!(h.text(), "abc\nab!c\na?bc");
+
+        h.drag(h.point(0, 1), h.point(2, 1), Modifiers::ALT);
+        h.press(Key::ArrowRight, Modifiers::NONE);
+        assert_eq!(h.block(), None);
+        assert_eq!(h.state.tabs[0].selection.head, Position { line: 2, column: 2 });
+    }
+
+    #[test]
+    fn alt_shift_arrows_extend_block_and_edit_keys_apply_to_all_lines() {
+        let mut h = Harness::new("abc\nabc\nabc\nabc");
+        h.request_focus = true;
+        h.idle();
+        h.click(h.point(0, 1));
+
+        let alt_shift = Modifiers::ALT | Modifiers::SHIFT;
+        h.press(Key::ArrowDown, alt_shift);
+        h.press(Key::ArrowDown, alt_shift);
+        assert_eq!(h.block(), Some(block(0, 1, 2, 1)));
+        h.press(Key::ArrowRight, alt_shift);
+        assert_eq!(h.block(), Some(block(0, 1, 2, 2)));
+
+        // 폭이 있는 블록의 Backspace 는 블록 내용을 지운다
+        h.press(Key::Backspace, Modifiers::NONE);
+        assert_eq!(h.text(), "ac\nac\nac\nabc");
+        assert_eq!(h.block(), Some(block(0, 1, 2, 1)));
+        // 폭 0 블록의 Delete 는 줄마다 오른쪽 글자 하나를 지운다
+        h.press(Key::Delete, Modifiers::NONE);
+        assert_eq!(h.text(), "a\na\na\nabc");
+        // Tab 은 모든 줄에 들여쓰기 단위를 넣는다
+        h.press(Key::Tab, Modifiers::NONE);
+        let indent = tab_insertion_unit(&h.state.config);
+        assert_eq!(h.text(), format!("a{indent}\na{indent}\na{indent}\nabc"));
+    }
+
+    #[test]
+    fn shift_tab_outdents_every_block_line() {
+        let mut h = Harness::new("        a\n        b\n        c\nd");
+        h.request_focus = true;
+        h.idle();
+        // 0열 폭 0 블록이어도 마지막 줄까지 내어쓴다
+        h.state.tabs[0].set_column_selection(block(0, 0, 2, 0));
+        h.press(Key::Tab, Modifiers::SHIFT);
+        let unit = h.state.config.effective_tab_size();
+        let rest = " ".repeat(8 - unit.min(8));
+        assert_eq!(h.text(), format!("{rest}a\n{rest}b\n{rest}c\nd"));
+        assert_eq!(h.block(), None);
+    }
+
+    #[test]
+    fn ime_composition_is_shown_and_committed_on_every_block_line() {
+        let mut h = Harness::new("ab\nab\nab");
+        h.request_focus = true;
+        h.idle();
+        h.state.tabs[0].set_column_selection(block(0, 1, 2, 1));
+
+        let preedit = |t: &str| Event::Ime(egui::ImeEvent::Preedit { text: t.to_string(), active_range_chars: None });
+        h.frame(Modifiers::NONE, vec![preedit("ㅎ")]);
+        h.idle();
+        assert_eq!(h.text(), "ab\nab\nab", "조합 중에는 문서를 바꾸지 않는다");
+        h.frame(Modifiers::NONE, vec![Event::Ime(egui::ImeEvent::Commit("한".to_string()))]);
+        h.idle();
+        assert_eq!(h.text(), "a한b\na한b\na한b");
+        assert_eq!(h.block(), Some(block(0, 3, 2, 3)));
+
+        // 폭이 있는 블록에서 조합을 시작하면 블록 내용을 먼저 지운다
+        h.state.tabs[0].set_column_selection(block(0, 0, 2, 1));
+        h.frame(Modifiers::NONE, vec![preedit("ㄱ")]);
+        h.idle();
+        assert_eq!(h.text(), "한b\n한b\n한b");
+        h.frame(Modifiers::NONE, vec![Event::Ime(egui::ImeEvent::Commit("가".to_string()))]);
+        h.idle();
+        assert_eq!(h.text(), "가한b\n가한b\n가한b");
+
+        // 확정 / 조합 시작 시 블록 지우기 / 확정이 각각 실행 취소 한 번씩이다
+        for expected in ["한b\n한b\n한b", "a한b\na한b\na한b", "ab\nab\nab"] {
+            h.state.tabs[0].buffer.undo().unwrap();
+            assert_eq!(h.text(), expected);
+        }
+    }
+
+    #[test]
+    fn copy_cut_and_paste_use_block_text() {
+        let mut h = Harness::new("abcd\nab\nabcd");
+        h.request_focus = true;
+        h.idle();
+        let eol = h.state.tabs[0].line_ending.as_str().to_string();
+
+        h.state.tabs[0].set_column_selection(block(0, 1, 2, 3));
+        h.frame(Modifiers::NONE, vec![Event::Copy]);
+        assert_eq!(h.copied.as_deref(), Some(["bc", "b", "bc"].join(&eol).as_str()));
+        h.frame(Modifiers::NONE, vec![Event::Cut]);
+        assert_eq!(h.text(), "ad\na\nad");
+        assert_eq!(h.block(), Some(block(0, 1, 2, 1)));
+
+        // 블록 줄 수와 같은 여러 줄 글자는 한 줄씩 나눠 넣는다
+        h.frame(Modifiers::NONE, vec![Event::Paste("X\r\nY\r\nZ\r\n".to_string())]);
+        assert_eq!(h.text(), "aXd\naY\naZd");
+        // 줄 수가 다르면 블록 왼쪽 위에 그대로 붙여넣고 수직 선택을 끝낸다
+        h.frame(Modifiers::NONE, vec![Event::Paste("1\n2".to_string())]);
+        assert_eq!(h.text(), "aX1\n2d\naY\naZd");
+        assert_eq!(h.block(), None);
+        h.state.tabs[0].buffer.undo().unwrap();
+        assert_eq!(h.text(), "aXd\naY\naZd");
+    }
+
+    #[test]
+    fn block_taller_than_viewport_edits_lines_outside_screen() {
+        let lines: Vec<String> = (0..3000).map(|i| format!("{i:04}")).collect();
+        let mut h = Harness::new(&lines.join("\n"));
+        h.request_focus = true;
+        h.idle();
+        h.state.tabs[0].set_column_selection(block(0, 4, 2999, 4));
+        h.type_text(";");
+        let text = h.text();
+        assert!(text.lines().all(|l| l.ends_with(';')), "화면 밖 줄도 편집되어야 한다");
+        assert_eq!(text.lines().count(), 3000);
+        h.state.tabs[0].buffer.undo().unwrap();
+        assert_eq!(h.text(), lines.join("\n"));
     }
 
     #[test]

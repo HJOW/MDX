@@ -47,6 +47,8 @@ syntect = { version = "5.3", default-features = false, features = ["default-fanc
 thiserror = "2"
 toml = "1"
 memchr = "2"
+# 수직 선택 표시 열 계산용 문자 폭 (UAX #11). egui 가 이미 사용 중이라 추가 고지·바이너리 증가 없음
+unicode-width = { version = "0.2", default-features = false }
 wasmi = { version = "2", default-features = false, features = ["stable", "std", "validate", "memory64", "portable-dispatch"] }
 wat = "1"
 

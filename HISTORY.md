@@ -18,6 +18,65 @@
 
 ---
 
+## 2026-12-14 — 수직(세로열) 선택 및 동시 편집 (Phase 18.1)
+
+### 작업 내용
+1. **`mdx_core::column` 신설** (GUI 비의존): 바이트·문자·표시 열 변환 기준, 블록 모델(`ColumnSelection`, 최대 10,000줄), 블록 편집(입력/바꾸기, 지우기, Backspace, Delete, 블록 글자 모으기, 줄 단위 붙여넣기 분배).
+   - 표시 열: 일반 1칸, 한글·한자 등 넓은 문자 2칸, 결합 문자 0칸(`unicode-width`), 탭은 `TabExpansion` 으로 지정. 편집기는 `Fixed(4)` 를 쓴다(egui 0.38 이 탭을 위치와 무관하게 공백 4칸으로 그리기 때문에 화면과 맞춤).
+   - 블록 경계가 넓은 문자·탭 가운데에 걸치면 가까운 경계(같으면 왼쪽)로 맞추고, 결합 문자는 앞 글자에 붙여 둔다.
+   - 줄마다 블록 오른쪽 열 판정에 필요한 앞부분만 읽는다(수 MB 줄 대비).
+   - 블록이 걸친 범위가 1MiB 이하이면 범위 전체를 **한 번에 바꾼다**(실행 취소 항목·버퍼 조각이 줄 수와 무관하게 편집당 1개). 더 크면(아주 긴 줄) 줄마다 바꾸고, 조각이 4,096개를 넘으면 편집 범위 조각을 합친다.
+2. **`PieceTable` 확장** (`buffer.rs`): 실행 취소 묶음 `with_undo_group`(묶음째 되돌리기/다시 실행, 예산 초과 시 묶음째 버림, 직전 묶음에 이어 붙이기), `replace`(삭제+삽입을 실행 취소 1항목으로), `for_each_line_range`(첫 줄만 찾고 이어서 줄 범위 순회), `compact_range`·`piece_count`(내용·세대·실행 취소 기록을 바꾸지 않는 조각 합치기), `BufferError::InvalidEdit`.
+3. **문서 탭 상태** (`document.rs`): `ColumnMode` 와 수직 편집 메서드(`column_insert`/`column_backspace`/`column_delete_forward`/`column_delete`/`column_text`). 수직 선택은 일반 선택(`selection`)을 블록 모서리에 맞춰 두고, 다른 기능(실행 취소, 찾기, MCP 등)이 선택이나 문서를 바꾸면 자동으로 끝난다(맞춰 둔 선택·편집 세대 비교). 이어지는 한 글자 입력은 실행 취소 하나로 묶는다.
+4. **편집기** (`editor_widget.rs`):
+   - `Alt`+드래그(세로·사각형, 줄 끝 오른쪽 가상 공간 포함), `Alt+Shift+방향키/PageUp/PageDown`(좌우는 문자 경계 단위), `Alt+Shift+클릭`.
+   - 입력·IME 확정·붙여넣기·`Tab` 은 블록 모든 줄에, `Backspace`/`Delete` 는 줄마다 한 글자(폭이 있으면 블록 내용), `Shift+Tab` 은 걸친 줄 전체 내어쓰기, 복사·잘라내기는 블록 글자.
+   - IME 조합 문자열과 커서를 블록의 모든 줄에 그리고, 블록 배경은 가상 공간까지 이어 그린다. 그리기는 기존처럼 보이는 줄만 한다.
+   - `Esc`, 일반 클릭, 방향키·`Home`·`End`·`PageUp`·`PageDown`·`Enter`, `Ctrl+A` 는 수직 선택을 끝낸다. `Ctrl+C`/`Ctrl+S` 등은 끝내지 않는다.
+5. **커맨드/MCP**: `edit.columnSelect` 추가(줄 1부터, 표시 열 0부터). `edit.getSelection` 이 수직 선택 범위(`column`)를 함께 돌려주고, 범위 없는 `edit.replaceRange` 는 블록 모든 줄에 적용된다(설명 갱신).
+6. 문서: `docs/USER_GUIDE.md`(단축키·사용법), `README.md`, `docs/MCP_SETUP.md`.
+
+### 작업자 판단 (요구사항 해석 — 다르면 알려 주세요)
+- **「`Alt` 를 떼면 수직 편집 모드 종료」**: 글자 입력은 `Alt` 를 뗀 상태에서만 가능하므로, 이 조건은 **드래그 도중**에만 적용했다. 드래그 중 `Alt` 를 떼면 일반 선택으로, 드래그 중 `Alt` 를 누르면 수직 선택으로 바뀐다. 마우스를 놓은 뒤에는 `Alt` 를 떼도 블록이 유지되어 입력을 받고, 일반 클릭·커서 이동·`Esc` 로 끝난다.
+- **짧은 줄·빈 줄**: Notepad++ 의 직사각형 선택 가상 공간처럼 **입력할 때는 공백으로 채운 뒤 넣는다**. 지우기(Backspace/Delete/잘라내기)는 지울 글자가 없는 줄을 건드리지 않는다. 「선택 범위가 없는 행은 건드리지 않음」은 블록 밖 줄과 지우기에 적용했다.
+- 줄 수가 블록과 다른 여러 줄 붙여넣기는 블록 내용을 지우고 블록 왼쪽 위에 그대로 붙여넣은 뒤 수직 선택을 끝낸다(실행 취소 1번).
+- `Enter` 는 수직 선택을 끝내고 커서 모서리에서 일반 줄바꿈을 한다.
+
+### 함께 고친 기존 결함
+- **일반 마우스 드래그 선택이 누른 지점이 아니라 직전 커서 위치에서 시작**하던 문제. 수정 전 코드로 되돌려 테스트(`plain_drag_starts_at_press_point`)가 실패하는 것을 확인한 뒤 고쳤다. `Shift`+드래그는 기존 선택 시작점에서 넓힌다.
+
+### 변경 파일
+- 신규: `crates/mdx-core/src/column.rs`
+- 수정: `crates/mdx-core/src/{buffer.rs,command.rs,lib.rs}`, `crates/mdx-core/Cargo.toml`, `Cargo.toml`(`unicode-width` — 이미 egui 쪽에서 쓰던 0.2.3 이라 새 크레이트·고지 없음), `Cargo.lock`
+- 수정: `crates/mdx-app/src/{document.rs,editor_widget.rs,state.rs}`
+- `README.md`, `docs/{USER_GUIDE.md,MCP_SETUP.md}`, `PLAN.md`, `HISTORY.md`
+
+### 검증
+- `cargo test --workspace`: 간헐적으로 멈추는 IPC 테스트 1개(아래 참고)를 뺀 149개 통과, 실패 0. IPC 테스트는 따로 실행해 통과 확인. (새 테스트 34개: core 23개, app 11개 — 마우스 `Alt`+드래그, 드래그 중 `Alt` 전환, `Alt+Shift`+방향키, 입력/Backspace/Delete/Tab/Shift+Tab, IME 조합·확정, 복사/잘라내기/붙여넣기 분배, 짧은 줄·빈 줄 채우기, 혼합 줄바꿈, 실행 취소 묶음·예산, 화면 밖 3,000줄 블록, 10만 줄 문서·20만 바이트 줄, MCP 커맨드).
+- `cargo clippy --workspace --all-targets -- -D warnings`: Windows·Linux(`x86_64-unknown-linux-gnu`) 타깃 모두 경고 0.
+- 최악 조건 측정(release, 20만 줄 문서의 10,000줄 블록): 입력 1글자 2.3ms, 블록 복사 1.2ms, 30글자 연속 입력 실행 취소 5.2ms, 입력 후 버퍼 조각 3개. (처음 구현한 줄마다 바꾸는 방식은 입력 1글자 215ms·실행 취소가 입력 길이에 비례해 느려져 범위 일괄 교체로 바꿨다.)
+- `cargo run -p mdx-launcher -- --measure-mem 0.75`: GUI 정상 기동·종료, `renderer=glow`, `private_mb=71.15`, `working_set_mb=86.05`.
+- `git diff --check`: 오류 없음.
+
+### 확인하지 못한 것
+- **실제 창에서의 마우스 `Alt`+드래그와 한글 IME 수직 입력**: egui 헤드리스 시험 도구로 입력 이벤트를 넣어 확인했고, 실제 Windows 창에서 손으로는 확인하지 않았다. 특히 Windows 가 `Alt` 키를 메뉴 활성화 등으로 가로채지 않는지 배포판에서 확인 필요.
+- Linux 실행(WSL)은 이번에 하지 않았다(타깃 clippy 만 확인). 일부 Linux 데스크톱은 `Alt`+드래그를 창 이동에 써서 편집기까지 오지 않는다(사용 설명서에 `Alt+Shift+방향키` 대안 안내).
+
+### 발견했지만 고치지 않은 것
+- `mdx-core` 의 `ipc::tests::ipc_server_and_client_roundtrip` 이 **단독 실행에서도 간헐적으로 멈춘다**(15회 중 2회, 다른 테스트는 10회 모두 통과, `ipc.rs` 는 이번에 바꾸지 않음). `server.stop()` 또는 요청 대기에서 막히는 것으로 추정. CI 가 가끔 시간 초과로 실패할 수 있다.
+- 편집기는 탭을 설정의 탭 크기와 무관하게 항상 공백 4칸 폭으로 그린다(egui 기본값, `config.tab_size` 는 Tab 키로 넣는 공백 수에만 쓰임). 수직 선택은 화면 기준(4칸)을 따른다. 렌더러를 탭 정지 방식으로 바꾸면 `document::EDITOR_TABS` 도 함께 바꾼다.
+- 8KB 를 넘는 긴 줄을 가로로 스크롤해 가상화 창이 줄 처음이 아닐 때는 그 줄의 블록 배경·커서를 그리지 않는다(편집은 정상).
+- 넓은 문자 폭은 `unicode-width` 기준이다. 글꼴이 한글을 정확히 2칸 폭으로 그리지 않으면(대체 글꼴) 블록 테두리가 줄마다 조금 어긋나 보일 수 있다. 편집 위치는 각 줄에 칠해진 범위와 같다.
+- 저장소 전체가 rustfmt 기본 설정과 맞지 않아(약 830곳) `cargo fmt` 는 실행하지 않았다.
+
+### 인수인계 사항
+- 다음 작업은 **Phase 18.2 라이선스 고지 팝업**이다.
+- 수직 선택 상태는 `DocumentTab::column_selection()` 으로만 확인한다(`column_mode` 직접 사용 금지). 새 기능이 `selection` 을 바꾸면 수직 선택은 자동으로 끝나며, 유지하려면 `set_column_selection` 을 쓴다.
+- 여러 편집을 한 번에 되돌려야 하는 기능(예: 18.3)은 `PieceTable::with_undo_group` 을 쓸 수 있다.
+- 이 PC 의 stable 툴체인이 갱신되어 Linux 타깃 표준 라이브러리가 빠져 있어 `rustup target add x86_64-unknown-linux-gnu` 로 다시 설치했다.
+
+---
+
 ## 2026-12-14 — 추가 요구사항 4건 문서·다음 단계 반영 (Phase 18)
 
 ### 작업 내용

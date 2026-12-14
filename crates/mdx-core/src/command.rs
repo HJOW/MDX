@@ -241,6 +241,8 @@ pub mod ids {
     pub const EDIT_REPLACE_RANGE: &str = "edit.replaceRange";
     /// 현재 선택 영역 조회 — MCP 용
     pub const EDIT_GET_SELECTION: &str = "edit.getSelection";
+    /// 수직(열) 블록 선택 — Alt+드래그와 같은 선택을 MCP/커맨드로 지정 (18.1)
+    pub const EDIT_COLUMN_SELECT: &str = "edit.columnSelect";
 
     // ── 보기 ──
     /// 밝은/어두운 테마 전환

@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use mdx_core::buffer::{PieceTable, Position, Selection, TextBuffer};
+use mdx_core::buffer::{BufferError, PieceTable, Position, Selection, TextBuffer};
+use mdx_core::column::{self, ColumnPos, ColumnSelection, ColumnText, TabExpansion};
 use mdx_core::encoding::{self, Charset, DETECT_SAMPLE_BYTES, DetectOptions};
 use mdx_core::file_info::FileInfo;
 use mdx_core::language::{self, LanguageDef};
@@ -32,6 +33,26 @@ pub enum DocBanner {
     ConfirmReopenEncoding(Charset),
 }
 
+/// 편집기가 탭 문자를 그리는 방식.
+///
+/// egui 0.38 은 탭을 위치와 무관하게 공백 4칸 폭(`FontTweak::tab_size` 기본값)으로 그리므로,
+/// 수직 선택의 표시 열 계산도 같은 기준을 써서 화면의 선택 블록과 실제 편집 위치를 맞춘다.
+/// (렌더러가 탭 정지 위치로 그리도록 바뀌면 [`TabExpansion::Stops`] 로 함께 바꾼다)
+pub const EDITOR_TABS: TabExpansion = TabExpansion::Fixed(4);
+
+/// 수직(열) 선택 상태 (PLAN.md 18.1)
+#[derive(Clone, Copy, Debug)]
+pub struct ColumnMode {
+    /// 선택 블록
+    selection: ColumnSelection,
+    /// 블록에 맞춰 둔 일반 선택. 다른 기능이 커서를 옮기면 값이 달라지므로 수직 선택을 끝내는 기준이 된다.
+    synced_selection: Selection,
+    /// 맞춰 둔 시점의 버퍼 편집 세대. 다른 경로(실행 취소, MCP 등)로 문서가 바뀌면 수직 선택을 끝낸다.
+    synced_generation: u64,
+    /// 직전 동작이 한 글자 입력이었다면 그 직후의 편집 세대 (연속 입력을 실행 취소 하나로 묶는 기준)
+    typing_generation: Option<u64>,
+}
+
 /// 편집기에 열린 단일 문서 탭
 pub struct DocumentTab {
     /// 고유 탭 ID
@@ -52,8 +73,12 @@ pub struct DocumentTab {
     pub manual_language: bool,
     /// 보기 모드 (Markdown 은 문서 모드로 시작)
     pub view_mode: ViewMode,
-    /// 현재 커서 및 선택 영역
+    /// 현재 커서 및 선택 영역 (수직 선택 중에는 블록의 시작·커서 모서리)
     pub selection: Selection,
+    /// 수직(열) 선택 상태. None 이면 일반 선택 (18.1). 유효성은 [`Self::column_selection`] 으로 확인한다.
+    pub column_mode: Option<ColumnMode>,
+    /// 마우스 드래그를 시작한 위치 (일반 위치, 표시 열 위치). 드래그 중이 아니면 None
+    pub drag_origin: Option<(Position, ColumnPos)>,
     /// 한글 IME 조합 중인 문자열 (미확정 preedit)
     pub ime_preedit: Option<String>,
     /// 조합 중 밑줄을 그릴 문자 범위
@@ -111,6 +136,8 @@ impl DocumentTab {
             manual_language: false,
             view_mode: ViewMode::Text,
             selection: Selection::default(),
+            column_mode: None,
+            drag_origin: None,
             ime_preedit: None,
             ime_active_range: None,
             banner: None,
@@ -188,6 +215,8 @@ impl DocumentTab {
             manual_language: false,
             view_mode,
             selection: Selection::default(),
+            column_mode: None,
+            drag_origin: None,
             ime_preedit: None,
             ime_active_range: None,
             banner: if decoded.had_errors { Some(DocBanner::LossyDecode) } else { None },
@@ -277,6 +306,8 @@ impl DocumentTab {
             manual_language: false,
             view_mode: ViewMode::Text,
             selection: Selection::default(),
+            column_mode: None,
+            drag_origin: None,
             ime_preedit: None,
             ime_active_range: None,
             banner: if had_errors { Some(DocBanner::LossyDecode) } else { None },
@@ -332,6 +363,7 @@ impl DocumentTab {
             self.charset = charset;
             self.is_large_file = true;
             self.selection = Selection::default();
+            self.column_mode = None;
             self.ime_preedit = None;
             self.disk_mtime = meta.modified().ok();
             self.disk_size = Some(meta.len());
@@ -355,6 +387,7 @@ impl DocumentTab {
         self.is_large_file = false;
         self.highlighter.invalidate_from(0);
         self.selection = Selection::default();
+        self.column_mode = None;
         self.ime_preedit = None;
         self.disk_mtime = meta.modified().ok();
         self.disk_size = Some(meta.len());
@@ -517,6 +550,151 @@ impl DocumentTab {
         };
         self.selection.anchor = clamp_pos(self.selection.anchor);
         self.selection.head = clamp_pos(self.selection.head);
+    }
+
+    // ── 수직(열) 선택 및 동시 편집 (18.1) ──
+
+    /// 유효한 수직 선택 블록. 다른 기능이 커서를 옮겼거나 문서를 바꿨으면 None.
+    pub fn column_selection(&self) -> Option<ColumnSelection> {
+        let mode = self.column_mode.as_ref()?;
+        (mode.synced_selection == self.selection && mode.synced_generation == self.buffer.generation())
+            .then_some(mode.selection)
+    }
+
+    /// 다른 기능 때문에 어긋난 수직 선택 상태를 정리한다. (편집기 프레임 시작 시 호출)
+    pub fn drop_stale_column_mode(&mut self) {
+        if self.column_mode.is_some() && self.column_selection().is_none() {
+            self.column_mode = None;
+        }
+    }
+
+    /// 수직 선택을 설정한다. 일반 선택은 블록 모서리(가상 공간이면 줄 끝)로 맞춰
+    /// 상태 표시줄·MCP·강조 갱신 등 일반 선택을 쓰는 기능이 그대로 동작하게 한다.
+    pub fn set_column_selection(&mut self, sel: ColumnSelection) {
+        self.sync_column_mode(sel, None);
+    }
+
+    /// 수직 선택을 끝내고 커서 모서리에 커서만 남긴다.
+    pub fn exit_column_mode(&mut self) {
+        if self.column_selection().is_some() {
+            self.selection = Selection::caret(self.selection.head);
+        }
+        self.column_mode = None;
+    }
+
+    /// 수직 선택 블록의 글자 (줄마다 문서 줄바꿈으로 이음). 수직 선택이 아니거나 폭 0 블록이면 None.
+    pub fn column_text(&self) -> Option<String> {
+        let sel = self.column_selection().filter(|s| !s.is_zero_width())?;
+        column::block_text(&self.buffer, &sel, EDITOR_TABS, self.line_ending.as_str()).ok()
+    }
+
+    /// 수직 선택 블록의 모든 줄에 글자를 넣는다. 블록에 폭이 있으면 블록 내용을 바꾼다. (입력, IME 확정, 붙여넣기)
+    ///
+    /// 여러 줄 글자는 줄 수가 블록 줄 수와 같으면 위 줄부터 한 줄씩 나눠 넣고, 다르면 블록 내용을 지운 뒤
+    /// 블록 왼쪽 위에 일반 붙여넣기처럼 넣고 수직 선택을 끝낸다. 문서가 바뀌었으면 true.
+    pub fn column_insert(&mut self, text: &str) -> bool {
+        let Some(sel) = self.column_selection() else { return false };
+        let before = self.buffer.generation();
+        if text.contains(['\n', '\r']) {
+            let lines = column::paste_lines(text);
+            if lines.len() > 1 && lines.len() as u64 == sel.line_count() {
+                let result =
+                    column::replace_block(&mut self.buffer, &sel, ColumnText::PerLine(&lines), EDITOR_TABS, false);
+                return self.finish_column_edit(sel, result, false, before);
+            }
+            return self.paste_over_column(sel, text);
+        }
+        // 이어지는 한 글자 입력은 실행 취소 하나로 묶는다 (사이에 다른 편집이 있었으면 새로 시작)
+        let single = text.chars().count() == 1;
+        let merge = single && self.column_mode.and_then(|m| m.typing_generation) == Some(before);
+        let result = column::replace_block(&mut self.buffer, &sel, ColumnText::Same(text), EDITOR_TABS, merge);
+        self.finish_column_edit(sel, result, single, before)
+    }
+
+    /// 수직 선택 Backspace. 문서가 바뀌었으면 true.
+    pub fn column_backspace(&mut self) -> bool {
+        let Some(sel) = self.column_selection() else { return false };
+        let before = self.buffer.generation();
+        let result = column::backspace_block(&mut self.buffer, &sel, EDITOR_TABS);
+        self.finish_column_edit(sel, result, false, before)
+    }
+
+    /// 수직 선택 Delete. 문서가 바뀌었으면 true.
+    pub fn column_delete_forward(&mut self) -> bool {
+        let Some(sel) = self.column_selection() else { return false };
+        let before = self.buffer.generation();
+        let result = column::delete_forward_block(&mut self.buffer, &sel, EDITOR_TABS);
+        self.finish_column_edit(sel, result, false, before)
+    }
+
+    /// 수직 선택 블록 내용을 지운다. (잘라내기, 선택 삭제, IME 조합 시작) 문서가 바뀌었으면 true.
+    pub fn column_delete(&mut self) -> bool {
+        let Some(sel) = self.column_selection() else { return false };
+        let before = self.buffer.generation();
+        let result = column::delete_block(&mut self.buffer, &sel, EDITOR_TABS);
+        self.finish_column_edit(sel, result, false, before)
+    }
+
+    /// 블록과 줄 수가 다른 여러 줄 글자를 붙여넣는다: 블록 내용을 지우고 블록 왼쪽 위에 그대로 넣은 뒤
+    /// 수직 선택을 끝낸다. 실행 취소 한 번으로 되돌린다.
+    fn paste_over_column(&mut self, sel: ColumnSelection, text: &str) -> bool {
+        let before = self.buffer.generation();
+        let top_left = ColumnPos { line: sel.first_line(), col: sel.left() };
+        let inserted = self.buffer.with_undo_group(false, |buf| -> Result<u64, BufferError> {
+            column::delete_block(buf, &sel, EDITOR_TABS)?;
+            let pos = column::position_of_column(buf, top_left, EDITOR_TABS)?;
+            let off = buf.offset_of(pos)?;
+            buf.insert(off, text)?;
+            Ok(off + text.len() as u64)
+        });
+        self.column_mode = None;
+        match inserted.and_then(|end| self.buffer.position_of(end)) {
+            Ok(pos) => self.selection = Selection::caret(pos),
+            Err(_) => self.clamp_selection(),
+        }
+        let changed = self.buffer.generation() != before;
+        if changed {
+            self.highlighter.invalidate_from(sel.first_line());
+        }
+        self.desired_x = None;
+        self.scroll_to_cursor = true;
+        changed
+    }
+
+    /// 수직 편집 결과를 반영한다. 새 블록으로 다시 맞추고 문법 강조를 블록 첫 줄부터 다시 계산하게 한다.
+    /// (편집이 실패하면 이전 블록을 유지한다)
+    fn finish_column_edit(
+        &mut self,
+        old: ColumnSelection,
+        result: Result<ColumnSelection, BufferError>,
+        typing: bool,
+        before: u64,
+    ) -> bool {
+        let next = result.unwrap_or(old);
+        let changed = self.buffer.generation() != before;
+        let typing_generation = (typing && changed).then(|| self.buffer.generation());
+        self.sync_column_mode(next, typing_generation);
+        if changed {
+            self.highlighter.invalidate_from(old.first_line());
+        }
+        self.scroll_to_cursor = true;
+        changed
+    }
+
+    /// 수직 선택 상태를 저장하고 일반 선택을 블록 모서리에 맞춘다.
+    fn sync_column_mode(&mut self, sel: ColumnSelection, typing_generation: Option<u64>) {
+        let to_position = |p: ColumnPos| {
+            column::position_of_column(&self.buffer, p, EDITOR_TABS).unwrap_or(Position { line: p.line, column: 0 })
+        };
+        self.selection = Selection { anchor: to_position(sel.anchor), head: to_position(sel.head) };
+        self.clamp_selection();
+        self.column_mode = Some(ColumnMode {
+            selection: sel,
+            synced_selection: self.selection,
+            synced_generation: self.buffer.generation(),
+            typing_generation,
+        });
+        self.desired_x = None;
     }
 }
 

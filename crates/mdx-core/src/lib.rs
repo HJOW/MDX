@@ -3,6 +3,7 @@
 //! MDX 에디터의 GUI 비의존 핵심 로직 모음.
 //!
 //! - [`buffer`]    : 텍스트 버퍼 추상화 (일반 파일 / 대용량 파일 공통 인터페이스)
+//! - [`column`]    : 수직(세로열) 선택의 표시 열 계산과 블록 동시 편집
 //! - [`encoding`]  : 캐릭터셋 탐지, 디코딩/인코딩 (다른 캐릭터셋으로 다시 열기/저장)
 //! - [`lines`]     : 줄바꿈 종류 탐지, 스트리밍 줄 수 계산
 //! - [`language`]  : 파일 확장자/파일명 기반 프로그래밍 언어 탐지
@@ -14,6 +15,7 @@
 //! 이 크레이트는 GUI 프레임워크에 의존하지 않는다. (HISTORY.md D-01 결정과 무관하게 유지)
 
 pub mod buffer;
+pub mod column;
 pub mod command;
 pub mod config;
 pub mod encoding;

@@ -73,6 +73,9 @@ pub enum BufferError {
     /// 원본 파일이 외부에서 변경됨 (대용량 모드에서 크기/수정 시각 불일치)
     #[error("원본 파일이 외부에서 변경되었습니다")]
     SourceChanged,
+    /// 허용되지 않는 편집 (예: 수직 편집 글자에 줄바꿈 포함)
+    #[error("허용되지 않는 편집: {0}")]
+    InvalidEdit(String),
 }
 
 /// 텍스트 버퍼 인터페이스. 모든 오프셋은 UTF-8 바이트 기준이다.
@@ -341,6 +344,17 @@ struct UndoEntry {
     inserted: String,
     /// 그룹화 가능 여부 (연속 타자 합치기용)
     coalesce: bool,
+    /// 실행 취소 묶음 ID (0 이면 단독 항목). 같은 ID 의 연속 항목은 한 번에 되돌린다. (18.1 수직 편집)
+    group: u64,
+}
+
+/// 진행 중인 실행 취소 묶음 상태 ([`PieceTable::with_undo_group`])
+#[derive(Clone, Copy, Debug)]
+struct UndoGroup {
+    /// 이번 묶음에 기록하는 항목의 묶음 ID
+    id: u64,
+    /// 예산 초과 등으로 묶음 일부가 기록에서 사라졌는지. 이후 항목도 기록하지 않아 일부만 되돌리는 일을 막는다.
+    broken: bool,
 }
 
 impl UndoEntry {
@@ -366,6 +380,10 @@ pub struct PieceTable {
     redo_stack: Vec<UndoEntry>,
     undo_budget: Option<Arc<BudgetTracker>>,
     undo_reserved: u64,
+    /// 진행 중인 실행 취소 묶음 (없으면 각 편집이 단독 항목)
+    undo_group: Option<UndoGroup>,
+    /// 마지막으로 발급한 실행 취소 묶음 ID
+    last_undo_group_id: u64,
     /// 문서 텍스트 예산 추적기 (추가 버퍼 증가분)
     doc_budget: Option<Arc<BudgetTracker>>,
     add_reserved: u64,
@@ -445,6 +463,8 @@ impl PieceTable {
             redo_stack: Vec::new(),
             undo_budget: None,
             undo_reserved: 0,
+            undo_group: None,
+            last_undo_group_id: 0,
             doc_budget: None,
             add_reserved: 0,
             original_breaks_ready,
@@ -553,9 +573,47 @@ impl PieceTable {
     }
 
     /// 실행 취소. 성공하면 복원할 커서 오프셋을 반환한다.
+    ///
+    /// 묶음([`Self::with_undo_group`])으로 기록된 편집은 묶음 전체를 기록의 역순으로 되돌리고,
+    /// 마지막으로 되돌린 항목(묶음에서 가장 먼저 적용한 편집)의 커서를 반환한다.
     pub fn undo(&mut self) -> Result<Option<u64>, BufferError> {
-        let Some(entry) = self.undo_stack.pop_back() else { return Ok(None) };
-        let cost = entry.estimated_bytes();
+        let Some(first) = self.undo_stack.pop_back() else { return Ok(None) };
+        let group = first.group;
+        let mut cursor = self.revert_entry(&first)?;
+        self.redo_stack.push(first);
+        self.generation = self.generation.wrapping_sub(1);
+        // 같은 묶음에 속한 나머지 항목을 이어서 되돌린다
+        while group != 0 && self.undo_stack.back().is_some_and(|e| e.group == group) {
+            let Some(entry) = self.undo_stack.pop_back() else { break };
+            cursor = self.revert_entry(&entry)?;
+            self.redo_stack.push(entry);
+            self.generation = self.generation.wrapping_sub(1);
+        }
+        // undo/redo 합산 예산이 유지되므로 반납은 하지 않는다 (redo 스택을 비울 때 반납)
+        Ok(Some(cursor))
+    }
+
+    /// 다시 실행. 성공하면 이동할 커서 오프셋을 반환한다.
+    ///
+    /// 묶음은 원래 적용 순서대로 모두 다시 실행하고, 처음 다시 실행한 항목의 커서를 반환한다.
+    pub fn redo(&mut self) -> Result<Option<u64>, BufferError> {
+        let Some(first) = self.redo_stack.pop() else { return Ok(None) };
+        let group = first.group;
+        let cursor = self.reapply_entry(&first)?;
+        self.undo_stack.push_back(first);
+        self.generation = self.generation.wrapping_add(1);
+        // 같은 묶음에 속한 나머지 항목을 원래 순서대로 다시 실행한다
+        while group != 0 && self.redo_stack.last().is_some_and(|e| e.group == group) {
+            let Some(entry) = self.redo_stack.pop() else { break };
+            self.reapply_entry(&entry)?;
+            self.undo_stack.push_back(entry);
+            self.generation = self.generation.wrapping_add(1);
+        }
+        Ok(Some(cursor))
+    }
+
+    /// 실행 취소 항목 하나를 되돌리고 커서 오프셋을 반환한다.
+    fn revert_entry(&mut self, entry: &UndoEntry) -> Result<u64, BufferError> {
         if !entry.inserted.is_empty() {
             let end = entry.offset + entry.inserted.len() as u64;
             self.apply_delete(entry.offset..end)?;
@@ -563,17 +621,11 @@ impl PieceTable {
         if !entry.removed.is_empty() {
             self.apply_insert(entry.offset, &entry.removed)?;
         }
-        let cursor = entry.offset + entry.removed.len() as u64;
-        self.redo_stack.push(entry);
-        self.generation = self.generation.wrapping_sub(1);
-        // undo/redo 합산 예산이 유지되므로 반납은 하지 않거나 undo/redo 공유 예산으로 유지
-        let _ = cost;
-        Ok(Some(cursor))
+        Ok(entry.offset + entry.removed.len() as u64)
     }
 
-    /// 다시 실행. 성공하면 이동할 커서 오프셋을 반환한다.
-    pub fn redo(&mut self) -> Result<Option<u64>, BufferError> {
-        let Some(entry) = self.redo_stack.pop() else { return Ok(None) };
+    /// 실행 취소 항목 하나를 다시 적용하고 커서 오프셋을 반환한다.
+    fn reapply_entry(&mut self, entry: &UndoEntry) -> Result<u64, BufferError> {
         if !entry.removed.is_empty() {
             let end = entry.offset + entry.removed.len() as u64;
             self.apply_delete(entry.offset..end)?;
@@ -581,10 +633,126 @@ impl PieceTable {
         if !entry.inserted.is_empty() {
             self.apply_insert(entry.offset, &entry.inserted)?;
         }
-        let cursor = entry.offset + entry.inserted.len() as u64;
-        self.undo_stack.push_back(entry);
+        Ok(entry.offset + entry.inserted.len() as u64)
+    }
+
+    /// `f` 안에서 일어난 모든 편집을 실행 취소 묶음 하나로 기록한다. (18.1 수직 편집)
+    ///
+    /// - 묶음은 실행 취소/다시 실행 한 번에 통째로 처리되고, 예산 초과로 밀려날 때도 통째로 버려진다.
+    /// - `merge_with_previous` 가 true 이고 바로 앞 기록이 묶음이면 그 묶음에 이어 붙인다
+    ///   (연속 입력을 하나로 되돌리기 위함. 이어 붙여도 되는지는 호출하는 쪽이 판단한다).
+    /// - 이미 묶음 안에서 호출하면 바깥 묶음에 그대로 포함된다.
+    pub fn with_undo_group<R>(&mut self, merge_with_previous: bool, f: impl FnOnce(&mut Self) -> R) -> R {
+        if self.undo_group.is_some() {
+            return f(self);
+        }
+        let id = match self.undo_stack.back() {
+            Some(back) if merge_with_previous && back.group != 0 => back.group,
+            _ => {
+                self.last_undo_group_id += 1;
+                self.last_undo_group_id
+            }
+        };
+        self.undo_group = Some(UndoGroup { id, broken: false });
+        let result = f(self);
+        self.undo_group = None;
+        result
+    }
+
+    /// 범위를 `text` 로 바꾼다. 삭제와 삽입을 실행 취소 항목 하나로 기록한다.
+    pub fn replace(&mut self, range: Range<u64>, text: &str) -> Result<(), BufferError> {
+        if range.start == range.end {
+            return self.insert(range.start, text);
+        }
+        if text.is_empty() {
+            return self.delete(range);
+        }
+        if range.start > range.end || range.end > self.total_bytes {
+            return Err(BufferError::OutOfRange(format!("{}..{}", range.start, range.end)));
+        }
+        self.ensure_char_boundary(range.start)?;
+        self.ensure_char_boundary(range.end)?;
+        // undo 예산보다 큰 삭제는 삭제 문자열을 메모리에 올리지 않고 undo 를 비운다 (`delete` 와 동일 기준)
+        let del_len = range.end - range.start;
+        let record_undo = match &self.undo_budget {
+            Some(b) => del_len <= b.limit(),
+            None => del_len <= crate::memory::DEFAULT_BUDGETS[5].1,
+        };
+        let mut removed = String::new();
+        if record_undo {
+            self.read_range(range.clone(), &mut removed)?;
+        }
+        self.apply_delete(range.clone())?;
+        self.apply_insert(range.start, text)?;
+        if record_undo {
+            self.push_undo(UndoEntry {
+                offset: range.start,
+                removed,
+                inserted: text.to_string(),
+                coalesce: false,
+                group: 0,
+            });
+        } else {
+            self.clear_undo_stack();
+        }
         self.generation = self.generation.wrapping_add(1);
-        Ok(Some(cursor))
+        Ok(())
+    }
+
+    /// 현재 조각 수. 줄·위치 탐색 비용이 조각 수에 비례하므로 조각이 많이 늘어나는 편집 뒤 정리 판단에 쓴다.
+    pub fn piece_count(&self) -> usize {
+        self.pieces.len()
+    }
+
+    /// 범위를 덮는 여러 조각을 하나로 합친다. 문서 내용·편집 세대·실행 취소 기록은 바뀌지 않는다.
+    ///
+    /// 여러 줄 수직 편집은 줄마다 조각을 남기므로, 계속 입력하면 조각 수가 늘어 모든 줄 탐색이 느려진다.
+    /// 범위 글자를 추가 버퍼에 한 번 복사하므로 `max_bytes` 보다 큰 범위는 합치지 않는다. 합쳤으면 true.
+    pub fn compact_range(&mut self, range: Range<u64>, max_bytes: u64) -> Result<bool, BufferError> {
+        if range.start >= range.end || range.end > self.total_bytes || range.end - range.start > max_bytes {
+            return Ok(false);
+        }
+        self.ensure_char_boundary(range.start)?;
+        self.ensure_char_boundary(range.end)?;
+        let (first, _) = self.locate_piece(range.start);
+        let (last, _) = self.locate_piece(range.end - 1);
+        // 조각이 셋 이상일 때만 합칠 이득이 있다 (가장자리는 잘린 조각으로 남음)
+        if last < first + 2 {
+            return Ok(false);
+        }
+        let mut text = String::new();
+        self.read_range(range.clone(), &mut text)?;
+        self.apply_delete(range.clone())?;
+        self.apply_insert(range.start, &text)?;
+        Ok(true)
+    }
+
+    /// `first..=last` 줄의 내용 범위(줄바꿈 제외)를 위에서부터 차례로 `f` 에 넘긴다.
+    ///
+    /// 첫 줄 위치만 찾고 다음 줄은 앞 줄 끝에서 이어 찾으므로 줄마다 문서 처음부터 다시 세지 않는다.
+    /// 문서 끝을 넘는 줄은 건너뛴다.
+    pub fn for_each_line_range(
+        &self,
+        first: u64,
+        last: u64,
+        mut f: impl FnMut(u64, Range<u64>) -> Result<(), BufferError>,
+    ) -> Result<(), BufferError> {
+        if first > last {
+            return Ok(());
+        }
+        let (mut start, mut end) = self.line_byte_bounds(first)?;
+        let mut line = first;
+        // 줄 끝의 줄바꿈(`\r\n` 은 2바이트, `\n`/`\r` 은 1바이트)을 건너뛰어 다음 줄로 이동한다
+        loop {
+            f(line, start..end)?;
+            if line >= last || end >= self.total_bytes {
+                return Ok(());
+            }
+            let crlf = self.byte_at(end)? == b'\r' && end + 1 < self.total_bytes && self.byte_at(end + 1)? == b'\n';
+            start = end + if crlf { 2 } else { 1 };
+            end = self.find_line_end_from(start)?;
+            line += 1;
+        }
     }
 
     /// 전체 내용을 문자열로 모은다. (소용량 파일/테스트용. 대용량 파일에는 [`Self::write_to`] 사용)
@@ -670,8 +838,17 @@ impl PieceTable {
     }
 
     /// 실행 취소 기록을 추가한다. 예산 초과 시 오래된 항목을 제거한다.
-    fn push_undo(&mut self, entry: UndoEntry) {
+    fn push_undo(&mut self, mut entry: UndoEntry) {
         self.clear_redo();
+
+        // 묶음 진행 중이면 묶음 ID 를 붙이고 단일 문자 합치기는 하지 않는다
+        if let Some(group) = self.undo_group {
+            if group.broken {
+                return;
+            }
+            entry.group = group.id;
+            entry.coalesce = false;
+        }
 
         // 연속 단일 문자 삽입(줄바꿈 제외)은 하나의 실행 취소 단위로 합친다
         if entry.coalesce
@@ -688,17 +865,13 @@ impl PieceTable {
             last.inserted.push_str(&entry.inserted);
             let after = last.estimated_bytes();
             let delta = after.saturating_sub(before);
-            if let Some(budget) = &self.undo_budget
+            if let Some(budget) = self.undo_budget.clone()
                 && delta > 0
             {
+                // 합쳐지는 마지막 항목 하나는 남기고 오래된 단위부터 비운다
                 while !budget.try_reserve(delta) {
-                    if self.undo_stack.len() <= 1 {
+                    if self.undo_stack.len() <= 1 || !self.evict_oldest_undo() {
                         break;
-                    }
-                    if let Some(old) = self.undo_stack.pop_front() {
-                        let old_cost = old.estimated_bytes().min(self.undo_reserved);
-                        budget.release(old_cost);
-                        self.undo_reserved -= old_cost;
                     }
                 }
                 self.undo_reserved += delta;
@@ -707,21 +880,53 @@ impl PieceTable {
         }
 
         let cost = entry.estimated_bytes();
-        if let Some(budget) = &self.undo_budget {
+        if let Some(budget) = self.undo_budget.clone() {
             if cost > budget.limit() {
                 // 예산 자체보다 큰 단일 편집은 실행 취소 기록을 생략한다
                 self.clear_undo_stack();
                 return;
             }
-            while !budget.try_reserve(cost) {
-                let Some(old) = self.undo_stack.pop_front() else { break };
-                let old_cost = old.estimated_bytes().min(self.undo_reserved);
-                budget.release(old_cost);
-                self.undo_reserved -= old_cost;
+            let mut reserved = budget.try_reserve(cost);
+            // 예산이 생길 때까지 가장 오래된 단위(묶음은 통째로)부터 버린다
+            while !reserved && self.evict_oldest_undo() {
+                reserved = budget.try_reserve(cost);
+            }
+            // 진행 중인 묶음 자신이 밀려났다면 남은 항목도 기록하지 않는다
+            if self.undo_group.is_some_and(|g| g.broken) {
+                if reserved {
+                    budget.release(cost);
+                }
+                return;
             }
             self.undo_reserved += cost;
         }
         self.undo_stack.push_back(entry);
+    }
+
+    /// 가장 오래된 실행 취소 단위를 버리고 예산을 반납한다. 묶음이면 묶음 전체를 버린다.
+    /// 버릴 항목이 없으면 false.
+    fn evict_oldest_undo(&mut self) -> bool {
+        let Some(old) = self.undo_stack.pop_front() else { return false };
+        let group = old.group;
+        let mut freed = old.estimated_bytes();
+        // 같은 묶음의 이어지는 항목도 함께 버려 묶음 일부만 되돌리는 일이 없게 한다
+        while group != 0 && self.undo_stack.front().is_some_and(|e| e.group == group) {
+            if let Some(e) = self.undo_stack.pop_front() {
+                freed += e.estimated_bytes();
+            }
+        }
+        if group != 0
+            && let Some(active) = &mut self.undo_group
+            && active.id == group
+        {
+            active.broken = true;
+        }
+        if let Some(budget) = &self.undo_budget {
+            let release = freed.min(self.undo_reserved);
+            budget.release(release);
+            self.undo_reserved -= release;
+        }
+        true
     }
 
     /// 다시 실행 스택 비우기 (예산 반납 포함)
@@ -740,6 +945,10 @@ impl PieceTable {
 
     /// 실행 취소 스택 전체 비우기
     fn clear_undo_stack(&mut self) {
+        // 묶음 진행 중이면 앞부분이 사라졌으므로 나머지도 기록하지 않는다
+        if let Some(active) = &mut self.undo_group {
+            active.broken = true;
+        }
         self.clear_redo();
         if let Some(budget) = &self.undo_budget
             && self.undo_reserved > 0
@@ -1183,6 +1392,7 @@ impl TextBuffer for PieceTable {
             removed: String::new(),
             inserted: text.to_string(),
             coalesce,
+            group: 0,
         });
         self.generation = self.generation.wrapping_add(1);
         Ok(())
@@ -1209,6 +1419,7 @@ impl TextBuffer for PieceTable {
                 removed,
                 inserted: String::new(),
                 coalesce: false,
+                group: 0,
             });
         } else {
             self.clear_undo_stack();
@@ -1503,6 +1714,171 @@ mod tests {
             buf.insert(end, &format!(" line-{i:04}")).unwrap();
         }
         assert!(budget.used() <= budget.limit());
+    }
+
+    #[test]
+    fn replace_records_single_undo_entry() {
+        let mut buf = PieceTable::from_str_copy("abc 한글 def");
+        buf.replace(4..10, "XY").unwrap();
+        assert_eq!(buf.to_full_string().unwrap(), "abc XY def");
+        assert_eq!(buf.undo().unwrap(), Some(10));
+        assert_eq!(buf.to_full_string().unwrap(), "abc 한글 def");
+        assert!(!buf.is_dirty());
+        assert_eq!(buf.redo().unwrap(), Some(6));
+        assert_eq!(buf.to_full_string().unwrap(), "abc XY def");
+        // 문자 경계가 아니면 거부한다
+        let mut hangul = PieceTable::from_str_copy("한");
+        assert!(matches!(hangul.replace(0..1, "a"), Err(BufferError::NotCharBoundary(1))));
+        assert_eq!(hangul.to_full_string().unwrap(), "한");
+    }
+
+    #[test]
+    fn undo_group_reverts_and_redoes_all_edits_at_once() {
+        let mut buf = PieceTable::from_str_copy("aa\nbb\ncc");
+        buf.insert(0, "0").unwrap();
+        // 위 줄부터 차례로 적용한 편집 3개를 하나로 묶는다
+        buf.with_undo_group(false, |b| {
+            b.insert(1, "X").unwrap();
+            b.insert(5, "X").unwrap();
+            b.replace(9..11, "Y").unwrap();
+        });
+        assert_eq!(buf.to_full_string().unwrap(), "0Xaa\nXbb\nY");
+        let gen_after = buf.generation();
+
+        // 묶음은 한 번에 되돌리고 커서는 가장 먼저 적용한 편집 위치
+        assert_eq!(buf.undo().unwrap(), Some(1));
+        assert_eq!(buf.to_full_string().unwrap(), "0aa\nbb\ncc");
+        assert_eq!(buf.generation(), gen_after - 3);
+        // 묶음 밖 편집은 따로 되돌린다
+        assert_eq!(buf.undo().unwrap(), Some(0));
+        assert_eq!(buf.to_full_string().unwrap(), "aa\nbb\ncc");
+        assert!(!buf.is_dirty());
+
+        assert!(buf.redo().unwrap().is_some());
+        assert_eq!(buf.redo().unwrap(), Some(2));
+        assert_eq!(buf.to_full_string().unwrap(), "0Xaa\nXbb\nY");
+        assert_eq!(buf.generation(), gen_after);
+    }
+
+    #[test]
+    fn undo_groups_merge_only_when_requested() {
+        let mut buf = PieceTable::from_str_copy("a\nb");
+        buf.with_undo_group(false, |b| {
+            b.insert(1, "1").unwrap();
+            b.insert(4, "1").unwrap();
+        });
+        buf.with_undo_group(true, |b| {
+            b.insert(2, "2").unwrap();
+            b.insert(6, "2").unwrap();
+        });
+        buf.with_undo_group(false, |b| {
+            b.insert(3, "3").unwrap();
+            b.insert(8, "3").unwrap();
+        });
+        assert_eq!(buf.to_full_string().unwrap(), "a123\nb123");
+        buf.undo().unwrap();
+        assert_eq!(buf.to_full_string().unwrap(), "a12\nb12");
+        // 이어 붙인 두 묶음은 함께 되돌린다
+        buf.undo().unwrap();
+        assert_eq!(buf.to_full_string().unwrap(), "a\nb");
+        assert!(!buf.can_undo());
+
+        // 단독 편집 뒤에는 이어 붙이지 않는다
+        buf.insert(0, "z").unwrap();
+        buf.with_undo_group(true, |b| b.insert(1, "q").unwrap());
+        buf.undo().unwrap();
+        assert_eq!(buf.to_full_string().unwrap(), "za\nb");
+    }
+
+    #[test]
+    fn undo_budget_evicts_whole_groups() {
+        let budget = Arc::new(BudgetTracker::with_limit(BudgetKind::Undo, 600));
+        let mut buf = PieceTable::from_str_copy("aaaa\nbbbb\ncccc");
+        buf.set_undo_budget(budget.clone());
+        buf.with_undo_group(false, |b| {
+            b.insert(0, "1").unwrap();
+            b.insert(6, "1").unwrap();
+            b.insert(12, "1").unwrap();
+        });
+        // 이후 편집이 예산을 채우면 가장 오래된 묶음은 통째로 빠진다
+        for _ in 0..6 {
+            let end = buf.len_bytes();
+            buf.insert(end, "\nline").unwrap();
+        }
+        assert!(budget.used() <= budget.limit());
+        while buf.can_undo() {
+            buf.undo().unwrap();
+        }
+        let text = buf.to_full_string().unwrap();
+        let ones = text.matches('1').count();
+        assert!(ones == 0 || ones == 3, "묶음 일부만 되돌리면 안 된다: {text:?}");
+
+        // 묶음 하나가 예산보다 크면 묶음 전체를 기록하지 않는다
+        let small = Arc::new(BudgetTracker::with_limit(BudgetKind::Undo, 150));
+        let mut buf = PieceTable::from_str_copy("x\ny\nz");
+        buf.set_undo_budget(small);
+        buf.with_undo_group(false, |b| {
+            b.insert(0, "A").unwrap();
+            b.insert(3, "B").unwrap();
+            b.insert(6, "C").unwrap();
+        });
+        assert_eq!(buf.to_full_string().unwrap(), "Ax\nBy\nCz");
+        while buf.can_undo() {
+            buf.undo().unwrap();
+        }
+        let text = buf.to_full_string().unwrap();
+        assert!(text == "Ax\nBy\nCz" || text == "x\ny\nz", "묶음 일부만 되돌리면 안 된다: {text:?}");
+    }
+
+    #[test]
+    fn compact_range_keeps_content_generation_and_undo() {
+        let mut buf = PieceTable::from_str_copy("a\nb\nc\nd");
+        buf.insert(1, "1").unwrap();
+        buf.insert(4, "2").unwrap();
+        buf.insert(7, "3").unwrap();
+        let before_text = buf.to_full_string().unwrap();
+        let before_gen = buf.generation();
+        let before_pieces = buf.piece_count();
+
+        assert!(buf.compact_range(0..buf.len_bytes(), u64::MAX).unwrap());
+        assert!(buf.piece_count() < before_pieces);
+        assert_eq!(buf.to_full_string().unwrap(), before_text);
+        assert_eq!(buf.generation(), before_gen);
+        assert_eq!(buf.len_lines(), Some(4));
+        // 실행 취소 기록은 위치·글자 기준이라 합친 뒤에도 그대로 되돌린다
+        while buf.can_undo() {
+            buf.undo().unwrap();
+        }
+        assert_eq!(buf.to_full_string().unwrap(), "a\nb\nc\nd");
+        assert!(!buf.is_dirty());
+
+        // 크기 제한을 넘거나 합칠 조각이 없으면 그대로 둔다
+        assert!(!buf.compact_range(0..buf.len_bytes(), 2).unwrap());
+        assert!(!PieceTable::from_str_copy("abc").compact_range(0..3, u64::MAX).unwrap());
+    }
+
+    #[test]
+    fn line_ranges_follow_mixed_line_endings() {
+        let buf = PieceTable::from_str_copy("ab\r\n\ncd\re\r\n");
+        let mut seen = Vec::new();
+        buf.for_each_line_range(0, 10, |line, range| {
+            let mut s = String::new();
+            buf.read_range(range, &mut s)?;
+            seen.push((line, s));
+            Ok(())
+        })
+        .unwrap();
+        let expect: Vec<(u64, String)> =
+            [(0, "ab"), (1, ""), (2, "cd"), (3, "e"), (4, "")].iter().map(|(l, s)| (*l, s.to_string())).collect();
+        assert_eq!(seen, expect);
+
+        let mut middle = Vec::new();
+        buf.for_each_line_range(2, 3, |line, _| {
+            middle.push(line);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(middle, vec![2, 3]);
     }
 
     #[test]

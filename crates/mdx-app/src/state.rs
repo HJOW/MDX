@@ -8,6 +8,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use mdx_core::buffer::{Position, Selection, TextBuffer};
+use mdx_core::column::{ColumnPos, ColumnSelection, MAX_COLUMN};
 use mdx_core::command::{CommandError, CommandKind, CommandMeta, CommandRegistry, ids};
 use mdx_core::config::{AppConfig, AppPaths};
 use mdx_core::encoding::Charset;
@@ -1377,7 +1378,10 @@ pub fn build_command_registry() -> CommandRegistry<AppState> {
 
     reg.register(
         CommandMeta::new(ids::EDIT_REPLACE_RANGE, "범위 텍스트 교체")
-            .description("줄/열(0기반 바이트) 범위 또는 전체 텍스트를 교체한다")
+            .description(
+                "줄/열(0기반 바이트) 범위를 교체한다. 범위를 생략하면 현재 선택 영역을 교체하며, \
+                 수직 선택(edit.columnSelect) 중이면 블록의 모든 줄에 같은 글자를 넣는다",
+            )
             .kind(CommandKind::Mutating)
             .args_schema(json!({
                 "type": "object",
@@ -1424,10 +1428,71 @@ pub fn build_command_registry() -> CommandRegistry<AppState> {
             .kind(CommandKind::ReadOnly),
         |s, _| {
             let tab = s.current_tab().ok_or_else(|| CommandError::Unavailable("열린 탭 없음".into()))?;
+            // 수직 선택 중이면 블록 범위(줄 1부터, 표시 열 0부터)도 함께 알려 준다
+            let column = tab.column_selection().map(|c| {
+                json!({
+                    "firstLine": c.first_line() + 1,
+                    "lastLine": c.last_line() + 1,
+                    "left": c.left(),
+                    "right": c.right(),
+                })
+            });
             Ok(json!({
                 "anchor": { "line": tab.selection.anchor.line + 1, "column": tab.selection.anchor.column },
                 "head": { "line": tab.selection.head.line + 1, "column": tab.selection.head.column },
                 "text": selected_text(tab),
+                "column": column,
+            }))
+        },
+    )
+    .unwrap();
+
+    reg.register(
+        CommandMeta::new(ids::EDIT_COLUMN_SELECT, "수직(열) 선택")
+            .description(
+                "직사각형 열 블록을 선택한다 (Alt+드래그와 같음). 열은 화면 칸 기준(0부터, 한글 등 넓은 문자 2칸, 탭 4칸)이며 \
+                 줄 끝을 넘어도 된다. 선택한 뒤 edit.replaceRange 를 범위 없이 호출하면 블록의 모든 줄에 같은 글자를 넣고 \
+                 (줄 끝이 모자란 줄은 공백으로 채움), edit.getSelection 은 블록 글자를 돌려준다. 다른 커서 이동·편집을 하면 해제된다",
+            )
+            .kind(CommandKind::ReadOnly)
+            .args_schema(json!({
+                "type": "object",
+                "properties": {
+                    "startLine": { "type": "integer", "minimum": 1, "description": "블록을 시작할 줄 (1부터)" },
+                    "startCol": { "type": "integer", "minimum": 0, "description": "블록을 시작할 표시 열 (0부터)" },
+                    "endLine": { "type": "integer", "minimum": 1, "description": "커서가 놓일 끝 줄 (1부터)" },
+                    "endCol": { "type": "integer", "minimum": 0, "description": "커서가 놓일 끝 표시 열 (0부터)" }
+                },
+                "required": ["startLine", "startCol", "endLine", "endCol"]
+            })),
+        |s, args| {
+            let arg = |key: &str| {
+                args.get(key)
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| CommandError::InvalidArgs(format!("{key} 인자가 필요합니다")))
+            };
+            let (start_line, start_col, end_line, end_col) =
+                (arg("startLine")?, arg("startCol")?, arg("endLine")?, arg("endCol")?);
+            let tab = s.current_tab_mut().ok_or_else(|| CommandError::Unavailable("열린 탭 없음".into()))?;
+            if !tab.view_mode.is_editable() {
+                return Err(CommandError::Unavailable("문서 모드에서는 수직 선택을 할 수 없습니다".into()));
+            }
+            let lines = tab.buffer.len_lines().unwrap_or(1).max(1);
+            if !(1..=lines).contains(&start_line) || !(1..=lines).contains(&end_line) {
+                return Err(CommandError::InvalidArgs(format!("줄 번호는 1~{lines} 이어야 합니다")));
+            }
+            let to_col = |c: u64| c.min(u64::from(MAX_COLUMN)) as u32;
+            let block = ColumnSelection::new(
+                ColumnPos { line: start_line - 1, col: to_col(start_col) },
+                ColumnPos { line: end_line - 1, col: to_col(end_col) },
+            );
+            tab.set_column_selection(block);
+            tab.scroll_to_cursor = true;
+            Ok(json!({
+                "firstLine": block.first_line() + 1,
+                "lastLine": block.last_line() + 1,
+                "left": block.left(),
+                "right": block.right(),
             }))
         },
     )
@@ -1737,6 +1802,39 @@ pub fn build_command_registry() -> CommandRegistry<AppState> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn column_select_command_drives_block_edits() {
+        let reg = build_command_registry();
+        let mut s = AppState::new(false);
+        s.tabs[0].buffer.insert(0, "abc\nabc\nabc\nabc").unwrap();
+
+        let out = reg
+            .execute(&mut s, ids::EDIT_COLUMN_SELECT, json!({ "startLine": 1, "startCol": 1, "endLine": 3, "endCol": 2 }))
+            .unwrap();
+        assert_eq!((out["firstLine"].as_u64(), out["lastLine"].as_u64()), (Some(1), Some(3)));
+        assert_eq!((out["left"].as_u64(), out["right"].as_u64()), (Some(1), Some(2)));
+
+        // 선택 조회는 블록 범위와 블록 글자를 돌려준다
+        let sel = reg.execute(&mut s, ids::EDIT_GET_SELECTION, json!({})).unwrap();
+        assert_eq!(sel["column"]["lastLine"], 3);
+        let eol = s.tabs[0].line_ending.as_str();
+        assert_eq!(sel["text"], ["b", "b", "b"].join(eol));
+
+        // 범위 없는 교체는 블록의 모든 줄에 적용되고, 실행 취소 한 번에 돌아간다
+        reg.execute(&mut s, ids::EDIT_REPLACE_RANGE, json!({ "text": "XY" })).unwrap();
+        assert_eq!(s.tabs[0].buffer.to_full_string().unwrap(), "aXYc\naXYc\naXYc\nabc");
+        reg.execute(&mut s, ids::EDIT_UNDO, json!({})).unwrap();
+        assert_eq!(s.tabs[0].buffer.to_full_string().unwrap(), "abc\nabc\nabc\nabc");
+        assert_eq!(s.tabs[0].column_selection(), None);
+
+        // 문서 밖 줄 번호는 거부한다
+        for bad in [json!({ "startLine": 0, "startCol": 0, "endLine": 1, "endCol": 0 }),
+                    json!({ "startLine": 1, "startCol": 0, "endLine": 9, "endCol": 0 }),
+                    json!({ "startLine": 1, "startCol": 0 })] {
+            assert!(matches!(reg.execute(&mut s, ids::EDIT_COLUMN_SELECT, bad), Err(CommandError::InvalidArgs(_))));
+        }
+    }
 
     #[test]
     fn commands_cover_file_encoding_whitespace_and_search() {
