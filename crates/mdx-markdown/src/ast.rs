@@ -448,7 +448,8 @@ fn push_inline_text(stack: &mut [Frame], text: &str, style: &InlineStyle) {
         }
         Some(Frame::CodeBlock { text: buf, .. }) => buf.push_str(text),
         Some(Frame::Image { alt, .. }) => alt.push_str(text),
-        Some(Frame::Details { blocks, .. }) => {
+        // 빈 줄 없이 이어진 목록의 항목은 문단으로 감싸지 않고 글자만 온다
+        Some(Frame::Details { blocks, .. } | Frame::ListItem { blocks, .. }) => {
             if let Some(DocBlock::Paragraph { runs }) = blocks.last_mut() {
                 append_run(runs, text, style);
             } else {
@@ -621,6 +622,31 @@ fn uniquify_anchor(base: &str, used: &mut Vec<String>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keeps_text_of_tight_and_nested_list_items() {
+        /// 목록을 "글자[하위 항목]" 형태로 펼친다.
+        fn outline(blocks: &[DocBlock]) -> String {
+            blocks
+                .iter()
+                .map(|b| match b {
+                    DocBlock::Paragraph { runs } => runs.iter().map(|r| r.text.as_str()).collect(),
+                    DocBlock::List { items, .. } => {
+                        let items: Vec<String> = items.iter().map(|i| outline(&i.blocks)).collect();
+                        format!("[{}]", items.join("|"))
+                    }
+                    _ => "?".to_string(),
+                })
+                .collect()
+        }
+        let outline_of = |src: &str| outline(&parse_markdown(src).blocks);
+        assert_eq!(outline_of("- 하나 **굵게**\n- `코드` 둘\n"), "[하나 굵게|코드 둘]");
+        assert_eq!(outline_of("1. 하나\n   이어짐\n2. 둘\n"), "[하나 이어짐|둘]");
+        assert_eq!(outline_of("- 위\n  - 아래 1\n  - 아래 2\n- 다음\n"), "[위[아래 1|아래 2]|다음]");
+        assert_eq!(outline_of("- [x] 완료\n- [ ] 남음\n"), "[완료|남음]");
+        // 빈 줄이 있는 목록은 이전과 같다
+        assert_eq!(outline_of("- 하나\n\n- 둘\n"), "[하나|둘]");
+    }
 
     #[test]
     fn parses_gfm_frontmatter_and_safe_html() {
