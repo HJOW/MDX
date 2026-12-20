@@ -67,9 +67,9 @@ rem --- 대상 타깃 표준 라이브러리 설치 (rustup 이 있을 때만) -
 where rustup >nul 2>nul
 if not errorlevel 1 rustup target add %TRIPLE%
 
-rem --- 빌드 (실행 파일 mdx.exe, mdx-mcp.exe + 주 구현 동적 라이브러리 mdx_app.dll) ---
+rem --- 빌드 (실행 파일 mdx.exe, mdx-mcp.exe + 주 구현 동적 라이브러리 mdx_app.dll + 번들 플러그인 mdx_ai_agent.dll) ---
 echo [빌드] %TRIPLE% / profile dist
-cargo build --profile dist --target %TRIPLE% -p mdx-launcher -p mdx-app -p mdx-mcp
+cargo build --profile dist --target %TRIPLE% -p mdx-launcher -p mdx-app -p mdx-mcp -p mdx-ai-agent
 if errorlevel 1 (
     echo [오류] 빌드에 실패했습니다.
     if /i "%TARGET%"=="arm64" if /i "%HOST_ARCH%"=="AMD64" echo        x86-64 PC 에서 ARM64 빌드 시 Visual Studio Installer 에서 C++ ARM64 빌드 도구를 설치했는지 확인하세요.
@@ -105,6 +105,13 @@ for %%f in (README.md LICENSE LICENSE.txt THIRD_PARTY_NOTICES.md) do (
 )
 rem 기본 제공 확장 및 안내 문서 복사
 if exist extensions xcopy /e /i /q /y extensions "!STAGE!\extensions" >nul
+rem 번들 플러그인 라이브러리는 매니페스트와 같은 폴더에 둔다 (폴더를 지우면 해당 기능만 사라짐)
+copy /y "%OUT_DIR%\mdx_ai_agent.dll" "!STAGE!\extensions\ai-agent\" >nul
+if errorlevel 1 (
+    echo [오류] %OUT_DIR%\mdx_ai_agent.dll 을 번들에 넣지 못했습니다.
+    set "EXIT_CODE=1"
+    goto :finish
+)
 if exist docs xcopy /e /i /q /y docs "!STAGE!\docs" >nul
 
 rem --- 압축 (Windows 10 1803 이상 기본 포함 bsdtar 사용, 없으면 PowerShell) ---

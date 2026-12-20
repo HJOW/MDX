@@ -7,7 +7,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "examples/native-plugin"]
-default-members = ["crates/mdx-launcher", "crates/mdx-app"]
+# 번들 플러그인은 본체가 링크하지 않으므로 여기에 넣어 `cargo build` 만으로 함께 빌드되게 한다
+default-members = ["crates/mdx-launcher", "crates/mdx-app", "crates/mdx-ai-agent"]
 
 [workspace.package]
 version = "0.1.0"
@@ -49,6 +50,8 @@ toml = "1"
 memchr = "2"
 # 수직 선택 표시 열 계산용 문자 폭 (UAX #11). egui 가 이미 사용 중이라 추가 고지·바이너리 증가 없음
 unicode-width = { version = "0.2", default-features = false }
+# AI Agent 플러그인 전용 HTTP 클라이언트 (동기식이라 비동기 런타임이 필요 없음). TLS 는 플랫폼별로 켠다
+ureq = { version = "3.6", default-features = false }
 wasmi = { version = "2", default-features = false, features = ["stable", "std", "validate", "memory64", "portable-dispatch"] }
 wat = "1"
 

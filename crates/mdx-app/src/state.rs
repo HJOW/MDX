@@ -1072,6 +1072,9 @@ impl AppState {
 
     /// 우측 사이드바를 열거나 닫고 설정에 저장한다.
     pub fn set_right_sidebar_open(&mut self, open: bool) {
+        if self.config.right_sidebar_open == open {
+            return;
+        }
         self.config.right_sidebar_open = open;
         if let Err(e) = self.config.save(&self.paths.config_file) {
             self.notify(e);

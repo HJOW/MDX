@@ -42,6 +42,8 @@ pub mod plugin_methods {
 pub mod host_methods {
     /// 활성 문서 정보. `{ "includeText": bool, "maxBytes": number }` → [`crate::sdk::ActiveDocument`] 또는 null
     pub const EDITOR_ACTIVE_DOCUMENT: &str = "editor.activeDocument";
+    /// 열린 작업 폴더의 경로 (문자열) 또는 null
+    pub const EDITOR_WORKSPACE_FOLDER: &str = "editor.workspaceFolder";
     /// 활성 문서의 바이트 범위 교체. `{ "start", "end", "text" }`
     pub const EDITOR_REPLACE_RANGE: &str = "editor.replaceRange";
     /// 상태 표시줄 알림. `{ "message" }`

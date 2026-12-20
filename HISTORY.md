@@ -18,6 +18,59 @@
 
 ---
 
+## 2026-12-21 — AI Agent 번들 플러그인 (Phase 22)
+
+### 작업 내용
+1. **플러그인 구성**: `crates/mdx-ai-agent` 를 네이티브 플러그인(`mdx_ai_agent.dll` / `libmdx_ai_agent.so`)으로 만들고 `extensions/ai-agent/` 에 매니페스트를 두었다. 본체(`mdx-app`)는 이 크레이트에 의존하지 않는다(통합 시험용 dev-dependency 만 있음).
+2. **공급자 관리** (`provider.rs`, `secret.rs`): OpenCode, OpenAI API, Claude Platform, Ollama, LM Studio 를 여러 개 등록·수정·삭제·연결 확인. 주소 정리(경로 생략·요청 경로 붙여넣기 처리), 이름 중복 검사. API 키는 Windows DPAPI 암호화 / Linux 0600 파일로 저장하고 화면·커맨드에 내보내지 않는다.
+3. **통신** (`http.rs`, `sse.rs`, `protocol/`): Chat Completions, Responses, Claude Messages 스트리밍. 모델 목록과 모델별 추론 수준 조회, 일시 오류 재시도, 중지, 오류별 조치 안내. 대화 기록은 공통 형식으로 보관해 대화 도중 공급자·모델을 바꿀 수 있다. 추론 원본(Claude 의 서명된 thinking 블록 등)은 공급자·모델·도구 사용 여부가 같을 때만 되돌려 보낸다.
+4. **에이전트** (`agent.rs`, `tools.rs`, `shell.rs`): 도구 13개(탭·문서·선택 영역 읽기, 폴더 검색, 파일 열기, 새 문서, 글자 바꾸기, 저장, Git 조회 3종, 터미널 명령). 모델이 요청한 순서대로 하나씩 실행하고 한 요청에 최대 30번까지 이어 간다.
+5. **권한 설정**: 「수동」(기본값)은 민감한 작업마다 우측 사이드바에서 승인·거부를 받고 응답할 때까지 기다린다. 사이드바가 닫혀 있으면 연다. 「모두 허용」은 확인 없이 실행한다. 확인을 기다리는 중에 「모두 허용」으로 바꾸면 그 작업부터 이어서 실행한다.
+6. **터미널 명령**: Windows PowerShell / Linux `sh`. 작업 폴더 → 활성 문서의 폴더 → 홈 폴더 순으로 실행 위치를 정한다. 기본 2분·최대 10분 제한, 출력은 앞뒤 30KB 씩 보관, 중지·시간 초과·MDX 종료 시 하위 프로세스까지 끝낸다(Windows 작업 개체 / Linux 프로세스 그룹).
+7. **화면**: 우측 사이드바(대화, 프롬프트, 공급자·모델·추론 수준 선택, 요청/중지, 문서 첨부, 에디터 도구)와 설정 창 「AI Agent」 탭. 한국어·영어, 밝은·어두운 테마.
+8. **MCP**: `mdx.ai-agent.ask`(파괴적 커맨드로 분류해 MCP 에서 호출하면 확인 대화상자 표시), `conversation`, `stop`, `newConversation`, `providers`.
+9. **배포**: `dist.bat`, `dist.sh` 가 플러그인을 빌드해 `extensions/ai-agent/` 에 넣는다. `cargo build` 만 해도 함께 빌드되도록 `default-members` 에 추가했다.
+
+### 함께 고친 것
+- **Markdown 문서 모드에서 빈 줄 없이 이어진 목록의 글자가 모두 사라지던 결함**(`mdx-markdown/ast.rs`). 처음부터 있던 문제로, 화면과 인쇄·PDF 에 모두 영향이 있었다.
+- `scripts/gen_notices.ps1` 이 cargo 출력을 시스템 문자 집합(CP949)으로 읽어 JSON 오류로 실패하던 문제.
+
+### 작업자 판단 (요구사항 해석 — 다르면 알려 주세요)
+- **공식 SDK 대신 공용 HTTP 클라이언트(ureq)를 쓴다.** 공급자 5종이 같은 통신 코드를 쓰고 서버 주소를 사용자가 바꿀 수 있어야 하며, SDK 의 비동기 런타임은 메모리 제한에 부담이 된다.
+- **탭 전환, 활성 문서 읽기, 폴더 검색, Git 조회는 「수동」에서도 확인하지 않는다.** 이미 열어 둔 문서와 작업 폴더 안의 내용만 읽는다. 임의의 경로를 여는 「파일 열기」는 확인한다.
+- **LM Studio 는 Responses 를 기본 요청 방식으로 쓴다.** 추론 수준 지정이 이 방식에만 문서화되어 있다. 공급자마다 바꿀 수 있다.
+- 서버 주소를 다른 서버로 바꾸면 저장된 키를 이어 쓰지 않고 다시 입력받는다.
+- 대화 내용은 파일로 저장하지 않는다.
+
+### 변경 파일
+- 신규: `crates/mdx-ai-agent/`, `extensions/ai-agent/extension.toml`, `crates/mdx-app/src/ext_ui_ai_tests.rs`
+- 수정: `crates/mdx-app/{Cargo.toml,src/{ext_ui.rs,markdown_view.rs,native_ui.rs,state.rs}}`, `crates/mdx-ext-api/src/{native.rs,sdk.rs,ui.rs}`, `crates/mdx-markdown/src/ast.rs`, `Cargo.toml`, `Cargo.lock`, `scripts/{dist.bat,dist.sh,gen_notices.ps1}`, `THIRD_PARTY_NOTICES.md`
+- 문서: `docs/{USER_GUIDE.md,MCP_SETUP.md,EXTENSIONS.md}`, `README.md`, `PLAN.md`, `HISTORY.md`
+
+### 검증
+- `cargo test --workspace`: 204개 통과, 실패 0 (간헐적으로 멈추는 기존 IPC 테스트 1개는 따로 실행). 통합 시험은 실제 DLL 과 모의 AI 서버로 등록 → 대화 → 승인 → 문서 수정, 거부, 「모두 허용」, 터미널 실행·중지, 다른 문서로 바뀐 뒤의 승인, 폴더를 지운 상태를 확인한다.
+- `cargo clippy --workspace --all-targets -- -D warnings`: Windows·Linux 타깃 모두 경고 0. (Linux 는 C 컴파일러 없이 타입만 검사)
+- `scripts\dist.bat x64` 로 만든 배포판을 휴대용으로 실행: 모의 서버와 대화, 문서 수정 승인, PowerShell 명령 승인·실행, 「모두 허용」, 공급자 수정 화면, 밝은·어두운 테마를 화면 캡처로 확인.
+- 배포판에서 `extensions/ai-agent` 폴더를 실제로 지우고 실행: AI Agent 버튼·탭·커맨드만 사라지고 나머지는 정상.
+- 실제 HTTPS: OpenCode 공개 모델 목록 92개와 모델별 추론 수준 조회 성공.
+- 헤드리스(`--headless-mcp`) 대화와 정상 종료, ARM64 용 플러그인 교차 빌드 성공.
+- 크기·메모리: `mdx_ai_agent.dll` 1.8MB(x64) / 1.6MB(ARM64), 플러그인 유무에 따른 private 메모리 차이 약 1MB (106.1MB → 107.0MB).
+
+### 확인하지 못한 것
+- **실제 AI 응답**: API 키가 필요해 다섯 공급자 모두 실제 대화는 하지 않았다. 요청·응답 형식은 각 공식 문서와 예제 이벤트를 기준으로 시험했다. Ollama·LM Studio 도 이 PC 에 없어 확인하지 못했다.
+- **Linux 실제 빌드·실행**: 이 PC 의 WSL 이 자원 부족으로 시작되지 않았다. 플러그인의 TLS 라이브러리(aws-lc)는 C 컴파일러가 필요하며 `gcc`, `libc6-dev` 로 충분할 것으로 예상하지만 확인이 필요하다.
+- 사이드바 입력창의 한글 IME 조합은 실제 창에서 확인하지 않았다.
+
+### 발견했지만 고치지 않은 것
+- Markdown 문서 모드의 표에서 머리글 줄 아래가 살짝 잘려 보인다(행 높이 계산). 사이드바의 표는 고쳤다. 문서 모드는 표 너비도 함께 바뀌므로 그대로 두었다.
+- Claude 의 안전 분류기가 거부했을 때 다른 모델로 자동 전환하는 `fallbacks` 기능은 쓰지 않고 거부되었다고 알린다.
+
+### 인수인계 사항
+- 도구를 추가할 때는 `tools.rs` 의 `TOOLS` 와 `plan_action` 을 고치고 민감한 작업인지(`sensitive`) 정한다. 시험 `every_tool_except_reading_is_sensitive` 가 빠뜨린 것을 잡는다.
+- 시스템 프롬프트와 도구 목록은 대화 도중 바뀌지 않아야 한다. 바뀌면 프롬프트 캐시와 Claude 의 thinking 블록을 쓸 수 없다.
+
+---
+
 ## 2026-12-21 — Rust 네이티브(DLL/SO) 플러그인 방식 추가 (Phase 21)
 
 ### 작업 내용

@@ -34,6 +34,7 @@ mdx-ext-host.workspace = true
 [dev-dependencies]
 # 네이티브 플러그인 연결 시험용 DLL/SO 를 함께 빌드한다 (링크하지 않음)
 mdx-example-native = { path = "../../examples/native-plugin" }
+mdx-ai-agent = { path = "../mdx-ai-agent" }
 
 [lints]
 workspace = true

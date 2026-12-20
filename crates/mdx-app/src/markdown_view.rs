@@ -493,7 +493,10 @@ pub fn show_snippet(ui: &mut Ui, layout: &DocumentLayout, theme: &Theme, font_si
                         for (row, bold) in std::iter::once((headers, true)).chain(rows.iter().map(|r| (r, false))) {
                             for (col, cell) in row.iter().enumerate() {
                                 let width = col_widths.get(col).copied().unwrap_or(120.0);
-                                ui.allocate_ui(Vec2::new(width, 0.0), |ui| lines_at(ui, cell, font_size, bold, fg));
+                                ui.vertical(|ui| {
+                                    ui.set_width(width);
+                                    lines_at(ui, cell, font_size, bold, fg);
+                                });
                             }
                             ui.end_row();
                         }

@@ -1,0 +1,61 @@
+# 번들 플러그인: AI Agent (소스: crates/mdx-ai-agent)
+# 배포판에는 이 파일과 같은 폴더에 mdx_ai_agent.dll (Linux: libmdx_ai_agent.so) 이 들어간다.
+# 이 폴더를 지우면 AI Agent 만 사라지고 나머지 기능은 그대로 동작한다.
+
+id = "mdx.ai-agent"
+name = "AI Agent"
+version = "0.1.0"
+api_version = 2
+description = "OpenCode, OpenAI API, Claude Platform, Ollama, LM Studio 와 대화하고 에디터 작업을 맡기는 AI Agent"
+authors = ["MDX"]
+native = "mdx_ai_agent"
+
+[[contributes.sidebar_views]]
+id = "mdx.ai-agent.chat"
+title = "AI Agent"
+
+[[contributes.settings_tabs]]
+id = "mdx.ai-agent.settings"
+title = "AI Agent"
+
+[[contributes.commands]]
+id = "mdx.ai-agent.ask"
+title = "AI Agent: 요청 보내기"
+description = "AI Agent 에 프롬프트를 보낸다. 바로 반환하므로 결과는 mdx.ai-agent.conversation 으로 확인한다. prompt 를 생략하면 사이드바만 연다. 외부 서버로 내용이 전송되고 비용이 발생할 수 있다"
+kind = "destructive"
+args_schema = '''
+{
+  "type": "object",
+  "properties": {
+    "prompt": { "type": "string", "description": "보낼 내용" },
+    "provider": { "type": "string", "description": "공급자 ID 또는 이름 (생략하면 현재 선택)" },
+    "model": { "type": "string", "description": "모델 ID (생략하면 현재 선택)" },
+    "effort": { "type": "string", "description": "추론 수준. 빈 문자열은 모델 기본값 (생략하면 현재 선택)" },
+    "attachDocument": { "type": "boolean", "description": "활성 문서(선택 영역이 있으면 선택 영역) 첨부 여부" }
+  }
+}
+'''
+
+[[contributes.commands]]
+id = "mdx.ai-agent.conversation"
+title = "AI Agent: 대화 조회"
+description = "현재 대화 내용과 진행 상태(idle, streaming, tools, approval)를 반환한다"
+kind = "readOnly"
+
+[[contributes.commands]]
+id = "mdx.ai-agent.stop"
+title = "AI Agent: 중지"
+description = "진행 중인 요청을 중지한다"
+kind = "mutating"
+
+[[contributes.commands]]
+id = "mdx.ai-agent.newConversation"
+title = "AI Agent: 새 대화"
+description = "진행 중인 요청을 중지하고 대화 내용을 지운다"
+kind = "destructive"
+
+[[contributes.commands]]
+id = "mdx.ai-agent.providers"
+title = "AI Agent: 공급자 목록"
+description = "등록된 AI API 공급자와 모델 목록을 반환한다 (API 키는 포함하지 않음)"
+kind = "readOnly"

@@ -171,6 +171,11 @@ impl Host {
         self.call_as(host_methods::EDITOR_ACTIVE_DOCUMENT, &params)
     }
 
+    /// 열린 작업 폴더의 경로를 얻는다.
+    pub fn workspace_folder(&self) -> Result<Option<String>, String> {
+        self.call_as(host_methods::EDITOR_WORKSPACE_FOLDER, &Value::Null)
+    }
+
     /// 활성 문서의 바이트 범위를 바꾼다. (실행 취소 한 번으로 되돌릴 수 있음)
     pub fn replace_range(&self, start: u64, end: u64, text: &str) -> Result<(), String> {
         self.call(host_methods::EDITOR_REPLACE_RANGE, &json!({ "start": start, "end": end, "text": text })).map(|_| ())

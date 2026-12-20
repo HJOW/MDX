@@ -1,0 +1,31 @@
+[package]
+name = "mdx-ai-agent"
+description = "MDX AI Agent 번들 플러그인 (네이티브 DLL/SO: mdx_ai_agent.dll / libmdx_ai_agent.so)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+# extensions/ai-agent/extension.toml 의 native 값과 같아야 한다
+name = "mdx_ai_agent"
+# cdylib: 본체가 로드하는 플러그인 / rlib: 통합 테스트에서 함께 빌드하기 위한 형식
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+mdx-ext-api.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+# HTTPS 는 OS 기본 구현을 우선한다.
+# Windows: Schannel (C 빌드 도구 불필요, ARM64 교차 빌드 가능, OS 인증서 사용)
+[target.'cfg(windows)'.dependencies]
+ureq = { workspace = true, features = ["native-tls-no-default"] }
+
+# Linux: rustls 기본 구성 (OpenSSL 개발 패키지 불필요, C 컴파일러만 필요), 시스템 인증서 사용
+[target.'cfg(not(windows))'.dependencies]
+ureq = { workspace = true, features = ["rustls", "platform-verifier"] }
+
+[lints]
+workspace = true

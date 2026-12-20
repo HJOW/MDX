@@ -378,6 +378,9 @@ impl NativeHostBridge for NativeBridge<'_> {
                 let document = self.active_document(include_text, number("maxBytes").unwrap_or(0));
                 serde_json::to_value(document).map_err(|e| e.to_string())
             }
+            host_methods::EDITOR_WORKSPACE_FOLDER => {
+                Ok(json!(self.state.workspace_root.as_deref().map(crate::platform::display_path)))
+            }
             host_methods::EDITOR_REPLACE_RANGE => {
                 let start = number("start").ok_or("start 가 필요합니다")?;
                 let end = number("end").ok_or("end 가 필요합니다")?;
@@ -673,6 +676,10 @@ pub fn draw_extensions_settings(ui: &mut Ui, state: &mut AppState) -> bool {
 }
 
 #[cfg(test)]
+#[path = "ext_ui_ai_tests.rs"]
+mod ai_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::state::build_command_registry;
@@ -701,7 +708,7 @@ mod tests {
     }
 
     /// 실제 설정 폴더 대신 격리된 폴더를 쓰는 상태를 만든다. 기본 제공 확장은 비어 있다.
-    fn isolated_state(name: &str) -> AppState {
+    pub(super) fn isolated_state(name: &str) -> AppState {
         let exe = std::env::current_exe().unwrap();
         // 로드한 라이브러리는 Windows 에서 지울 수 없으므로 target 폴더 안의 고정된 자리를 다시 쓴다
         let root = exe.parent().unwrap().join("mdx-app-ext-test").join(name);
@@ -817,6 +824,7 @@ mod tests {
         assert!(bridge.call(host_methods::EDITOR_REPLACE_RANGE, edit(1, 3)).is_err(), "글자 중간은 거부한다");
         bridge.call(host_methods::EDITOR_REPLACE_RANGE, edit(3, 6)).unwrap();
         assert!(bridge.call("editor.unknown", json!({})).is_err());
+        assert!(bridge.call(host_methods::EDITOR_WORKSPACE_FOLDER, Value::Null).unwrap().is_null());
         let buffer = &mut s.current_tab_mut().unwrap().buffer;
         assert_eq!(buffer.to_full_string().unwrap(), "가X다\nabc");
         buffer.undo().unwrap();

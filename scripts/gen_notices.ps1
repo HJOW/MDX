@@ -2,6 +2,8 @@
 $ErrorActionPreference = "Stop"
 Set-Location (Join-Path $PSScriptRoot "..")
 
+# cargo 는 UTF-8 로 출력한다. 한국어 Windows 의 기본값(CP949)으로 읽으면 한글 설명 뒤의 따옴표가 깨져 JSON 오류가 난다
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $meta = cargo metadata --format-version 1 | ConvertFrom-Json
 $pkgs = $meta.packages | Where-Object { $_.source -ne $null } | Sort-Object name, version -Unique
 

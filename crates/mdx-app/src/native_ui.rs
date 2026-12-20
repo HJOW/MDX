@@ -6,9 +6,10 @@
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
+use eframe::egui::collapsing_header::{CollapsingState, paint_default_icon};
 use eframe::egui::{self, Align, Color32, FontId, Id, Key, Layout, RichText, TextEdit, Ui};
 use mdx_core::config::AppConfig;
-use mdx_core::theme::Theme;
+use mdx_core::theme::{Theme, ThemeKind};
 use mdx_ext_api::ui::{SelectOption, TextStyle, UiEvent, View, Widget};
 use mdx_markdown::DocumentLayout;
 use mdx_syntax::SyntaxEngine;
@@ -23,11 +24,11 @@ const SELECT_FILTER_THRESHOLD: usize = 12;
 /// 선택 상자 목록의 최대 높이
 const SELECT_POPUP_HEIGHT: f32 = 320.0;
 
-/// 주의 글자 색
-const WARNING_COLOR: Color32 = Color32::from_rgb(235, 168, 52);
+/// 주의 글자 색 (밝은 테마, 어두운 테마). 밝은 바탕에서는 짙게 해야 읽힌다
+const WARNING_COLORS: [Color32; 2] = [Color32::from_rgb(150, 90, 0), Color32::from_rgb(235, 168, 52)];
 
-/// 오류 글자 색
-const ERROR_COLOR: Color32 = Color32::from_rgb(230, 90, 90);
+/// 오류 글자 색 (밝은 테마, 어두운 테마)
+const ERROR_COLORS: [Color32; 2] = [Color32::from_rgb(190, 30, 30), Color32::from_rgb(240, 110, 110)];
 
 /// 화면이 놓이는 곳
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -191,10 +192,17 @@ fn draw_widget(ui: &mut Ui, widget: &mut Widget, cx: &mut DrawContext<'_>, event
             });
         }
         Widget::Collapsible { id, title, default_open, children } => {
-            egui::CollapsingHeader::new(RichText::new(title.as_str()).small())
-                .id_salt(("mdx_ext_widget", cx.view_id, id.as_str()))
-                .default_open(*default_open)
-                .show(ui, |ui| draw_all(ui, children, cx, events));
+            let state_id = Id::unique(("mdx_ext_widget", cx.view_id, id.as_str()));
+            let mut state = CollapsingState::load_with_default_open(ui.ctx(), state_id, *default_open);
+            // 기본 제목은 줄지 않아 긴 글이 사이드바를 밀어 넓히므로, 폭에 맞춰 줄이는 제목을 직접 그린다
+            let header = ui.horizontal(|ui| {
+                state.show_toggle_button(ui, paint_default_icon);
+                let text = RichText::new(title.as_str()).size((cx.config.font_size * 0.86).max(11.0));
+                if ui.add(egui::Label::new(text).truncate().sense(egui::Sense::click())).clicked() {
+                    state.toggle(ui);
+                }
+            });
+            state.show_body_indented(&header.response, ui, |ui| draw_all(ui, children, cx, events));
         }
         Widget::Separator => {
             ui.separator();
@@ -208,13 +216,17 @@ fn draw_widget(ui: &mut Ui, widget: &mut Widget, cx: &mut DrawContext<'_>, event
 /// 글자를 모양에 맞게 그린다. (선택·복사 가능)
 fn draw_label(ui: &mut Ui, text: &str, style: TextStyle, cx: &DrawContext<'_>) {
     let rich = RichText::new(text);
+    let dark = usize::from(cx.theme.kind == ThemeKind::Dark);
     let rich = match style {
         TextStyle::Normal | TextStyle::Unknown => rich,
         TextStyle::Heading => rich.heading(),
         TextStyle::Strong => rich.strong(),
-        TextStyle::Muted => rich.small().color(to_color32(cx.theme.ui.gutter_foreground)),
-        TextStyle::Warning => rich.color(WARNING_COLOR),
-        TextStyle::Error => rich.color(ERROR_COLOR),
+        // egui 의 작은 글자(9pt)는 한글을 읽기 어려워 본문보다 조금만 줄인다
+        TextStyle::Muted => {
+            rich.size((cx.config.font_size * 0.86).max(11.0)).color(to_color32(cx.theme.ui.gutter_foreground))
+        }
+        TextStyle::Warning => rich.color(WARNING_COLORS[dark]),
+        TextStyle::Error => rich.color(ERROR_COLORS[dark]),
         TextStyle::Code => {
             egui::Frame::NONE
                 .fill(to_color32(cx.theme.ui.background))
@@ -344,6 +356,37 @@ mod tests {
         output.textures_delta.clear();
         assert!(snippets.entries.len() == 1, "Markdown 배치는 쓰는 동안 보관한다");
         out
+    }
+
+    #[test]
+    fn long_content_does_not_widen_the_view() {
+        let ctx = egui::Context::default();
+        let long = "아주 긴 제목 ".repeat(40);
+        let mut view = View {
+            header: vec![Widget::row(vec![Widget::button("a", "버튼"), Widget::styled(&long, TextStyle::Muted)])],
+            body: vec![
+                Widget::Collapsible { id: "c".into(), title: long.clone(), default_open: true, children: vec![Widget::styled(&long, TextStyle::Code)] },
+                Widget::group(vec![Widget::styled("C:/".to_string() + &"x".repeat(400), TextStyle::Strong)]),
+                Widget::markdown(format!("{long}\n\n```\n{}\n```\n\n| a |\n|---|\n| {long} |", "y".repeat(400))),
+            ],
+            footer: vec![Widget::select("s", "모델", "v", vec![SelectOption::new("v", &long)])],
+            stick_to_bottom: true,
+        };
+        let (theme, config, engine) = (Theme::builtin_light(), AppConfig::default(), SyntaxEngine::new());
+        let mut snippets = MarkdownSnippets::default();
+        let mut width = 0.0;
+        for _ in 0..3 {
+            let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 700.0)));
+            let mut output = ctx.run_ui(RawInput { screen_rect, ..Default::default() }, |ui| {
+                let panel = egui::Panel::right("side").default_size(330.0).show(ui, |ui| {
+                    let mut cx = DrawContext { view_id: "v", theme: &theme, config: &config, syntax_engine: &engine, snippets: &mut snippets };
+                    draw_view(ui, &mut view, Placement::Sidebar, &mut cx);
+                });
+                width = panel.response.rect.width();
+            });
+            output.textures_delta.clear();
+        }
+        assert!(width < 350.0, "사이드바가 {width} 까지 넓어졌다");
     }
 
     #[test]
