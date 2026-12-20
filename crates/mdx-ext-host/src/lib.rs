@@ -1,14 +1,16 @@
 //! # mdx-ext-host
 //!
-//! 확장 기능 호스트 (PLAN.md Phase 10, HISTORY.md D-10 확정).
+//! 확장 기능 호스트 (PLAN.md Phase 10, 21, HISTORY.md D-10 확정).
 //!
 //! - 확장 폴더 구조: `<확장 루트>/<확장 폴더>/extension.toml`
 //! - 확장 루트 위치:
 //!   1. 배포판 폴더의 `extensions/` (기본 제공 확장)
 //!   2. 사용자 설정 폴더의 `extensions/` (사용자 설치 확장)
 //! - 로드 실패한 확장은 건너뛰고 오류 목록으로 보고한다. (에디터 실행을 막지 않음)
-//! - 선언형 기여(언어/문법/테마/단축키) 및 `wasmi` WASM 코드 확장 런타임(`BudgetKind::Extensions`) 을 관리한다.
+//! - 선언형 기여(언어/문법/테마/단축키), `wasmi` WASM 코드 확장 런타임(`BudgetKind::Extensions`),
+//!   네이티브(DLL/SO) 플러그인 런타임을 관리한다.
 
+pub mod native_runtime;
 pub mod wasm_runtime;
 
 use std::path::{Path, PathBuf};
@@ -17,8 +19,11 @@ use std::sync::Arc;
 use mdx_core::language::CustomLanguageInput;
 use mdx_core::memory::BudgetTracker;
 use mdx_core::theme::Theme;
-use mdx_ext_api::{CommandContribution, ExtensionManifest, KeybindingContribution, MANIFEST_FILE_NAME, ManifestError};
+use mdx_ext_api::{
+    CommandContribution, ExtensionManifest, KeybindingContribution, MANIFEST_FILE_NAME, ManifestError, ViewContribution,
+};
 
+pub use native_runtime::{HostWaker, LoadedNativePlugin, NativeHostBridge, NativeLoadOptions};
 pub use wasm_runtime::{ExtensionHostBridge, LoadedWasmModule};
 
 /// 발견된 확장
@@ -50,7 +55,18 @@ pub struct Discovery {
     pub errors: Vec<DiscoveryError>,
 }
 
-/// 활성화된 확장에서 로드된 선언형 기여 + WASM 모듈 묶음 (`10.2`, `10.3`)
+/// 네이티브 플러그인이 기여한 화면 하나 (우측 사이드바 또는 설정 탭)
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtensionView {
+    /// 화면을 그리는 확장 ID
+    pub extension_id: String,
+    /// 화면 ID
+    pub view_id: String,
+    /// 탭에 표시할 이름
+    pub title: String,
+}
+
+/// 활성화된 확장에서 로드된 선언형 기여 + WASM 모듈 + 네이티브 플러그인 묶음 (`10.2`, `10.3`, `21.2`)
 #[derive(Default)]
 pub struct ActiveExtensionContributions {
     /// 동적 언어 등록 목록
@@ -65,6 +81,12 @@ pub struct ActiveExtensionContributions {
     pub commands: Vec<(String, CommandContribution)>,
     /// 컴파일된 WASM 모듈 목록 (`extension_id` 별 1개)
     pub wasm_modules: Vec<LoadedWasmModule>,
+    /// 실행 중인 네이티브 플러그인 목록 (`extension_id` 별 1개)
+    pub native_plugins: Vec<Arc<LoadedNativePlugin>>,
+    /// 우측 사이드바 화면
+    pub sidebar_views: Vec<ExtensionView>,
+    /// 설정 창 탭
+    pub settings_tabs: Vec<ExtensionView>,
 }
 
 /// 확장 루트 폴더 하나를 탐색한다. 루트가 없으면 빈 결과를 돌려준다.
@@ -132,11 +154,12 @@ fn discover_with_kind(root: &Path, bundled: bool) -> Discovery {
     result
 }
 
-/// 발견된 확장 목록 중 비활성(`disabled_ids`) 되지 않은 확장들의 선언형/WASM 기여를 로드한다.
+/// 발견된 확장 목록 중 비활성(`disabled_ids`) 되지 않은 확장들의 선언형/WASM/네이티브 기여를 로드한다.
 pub fn load_contributions(
     extensions: &[DiscoveredExtension],
     disabled_ids: &[String],
     budget: &Arc<BudgetTracker>,
+    native: &NativeLoadOptions,
     errors: &mut Vec<DiscoveryError>,
 ) -> ActiveExtensionContributions {
     let mut out = ActiveExtensionContributions::default();
@@ -198,6 +221,30 @@ pub fn load_contributions(
                 }),
             }
         }
+
+        if let Some(library) = &ext.manifest.native {
+            let id = &ext.manifest.id;
+            match LoadedNativePlugin::load(id, &ext.manifest.version, &ext.dir, library, native, budget) {
+                Ok(plugin) => {
+                    out.native_plugins.push(plugin);
+                    for cmd in &ext.manifest.contributes.commands {
+                        out.commands.push((id.clone(), cmd.clone()));
+                    }
+                    let view = |v: &ViewContribution| ExtensionView {
+                        extension_id: id.clone(),
+                        view_id: v.id.clone(),
+                        title: v.title.clone(),
+                    };
+                    out.sidebar_views.extend(ext.manifest.contributes.sidebar_views.iter().map(view));
+                    out.settings_tabs.extend(ext.manifest.contributes.settings_tabs.iter().map(view));
+                }
+                // 이 확장의 화면과 커맨드만 빠지고 나머지 확장과 본체는 그대로 동작한다
+                Err(message) => errors.push(DiscoveryError {
+                    dir: ext.dir.clone(),
+                    message: format!("네이티브 플러그인 로드 실패 ({library}): {message}"),
+                }),
+            }
+        }
     }
     out
 }
@@ -253,11 +300,119 @@ mod tests {
         assert_eq!(disc.extensions.len(), 1);
         let budget = Arc::new(BudgetTracker::new(BudgetKind::Extensions));
         let mut errs = Vec::new();
-        let active = load_contributions(&disc.extensions, &[], &budget, &mut errs);
+        let active =
+            load_contributions(&disc.extensions, &[], &budget, &NativeLoadOptions::default(), &mut errs);
         assert!(errs.is_empty(), "{errs:?}");
         assert_eq!(active.wasm_modules.len(), 1);
         assert_eq!(active.commands.len(), 1);
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 예제 네이티브 플러그인이 있는 폴더를 만들고 라이브러리를 복사한다. 해제하지 않는 라이브러리는 Windows 에서
+    /// 지울 수 없으므로 고정된 폴더를 다시 쓴다.
+    fn native_example_root() -> PathBuf {
+        // dev-dependency 로 빌드된 cdylib 는 테스트 실행 파일과 같은 target/<프로필>/deps 에 있다
+        let exe = std::env::current_exe().unwrap();
+        let file = mdx_ext_api::native::library_file_name("mdx_example_native");
+        let root = exe.parent().unwrap().join("mdx-ext-host-native-test");
+        let dir = root.join("example-native");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::copy(exe.with_file_name(&file), dir.join(&file)).unwrap();
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/native-plugin/extension.toml");
+        std::fs::copy(manifest, dir.join(MANIFEST_FILE_NAME)).unwrap();
+        // 라이브러리가 없는 확장은 이 확장만 실패해야 한다
+        let broken = root.join("broken");
+        std::fs::create_dir_all(&broken).unwrap();
+        std::fs::write(broken.join(MANIFEST_FILE_NAME), "id='mdx.broken'\nname='B'\nversion='1'\napi_version=2\nnative='nope'\n[[contributes.sidebar_views]]\nid='mdx.broken.v'\ntitle='B'\n").unwrap();
+        // 라이브러리가 아닌 파일도 오류로만 보고해야 한다
+        let garbage = root.join("garbage");
+        std::fs::create_dir_all(&garbage).unwrap();
+        std::fs::write(garbage.join(MANIFEST_FILE_NAME), "id='mdx.garbage'\nname='G'\nversion='1'\napi_version=2\nnative='garbage'\n").unwrap();
+        std::fs::write(garbage.join(mdx_ext_api::native::library_file_name("garbage")), "not a library").unwrap();
+        root
+    }
+
+    /// 플러그인이 부른 본체 기능을 기록하는 연결
+    #[derive(Default)]
+    struct RecordingBridge {
+        calls: Vec<(String, serde_json::Value)>,
+    }
+
+    impl NativeHostBridge for RecordingBridge {
+        fn call(&mut self, method: &str, params: serde_json::Value) -> Result<serde_json::Value, String> {
+            self.calls.push((method.to_string(), params));
+            match method {
+                "editor.activeDocument" => Ok(serde_json::json!({
+                    "tabId": 1, "title": "a.txt", "path": null, "language": "plaintext", "bytes": 9, "text": "한글 AB"
+                })),
+                "editor.notify" | "command.request" => Ok(serde_json::Value::Null),
+                _ => Err(format!("모르는 기능: {method}")),
+            }
+        }
+    }
+
+    #[test]
+    fn native_plugin_loads_renders_and_calls_host() {
+        use mdx_ext_api::sdk::CommandResult;
+        use mdx_ext_api::ui::{RenderContext, UiEvent, Widget};
+        use serde_json::json;
+
+        let found = discover(&native_example_root());
+        assert_eq!(found.extensions.len(), 3, "{:?}", found.errors);
+        let budget = Arc::new(BudgetTracker::new(BudgetKind::Extensions));
+        let woken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut options = NativeLoadOptions { host_version: "test".into(), ..Default::default() };
+        let counter = Arc::clone(&woken);
+        options.waker.set_callback(move || {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
+        let mut errors = Vec::new();
+        let active = load_contributions(&found.extensions, &[], &budget, &options, &mut errors);
+
+        // 1) 정상 플러그인만 화면·커맨드를 기여하고, 실패한 둘은 오류로 남는다
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert_eq!(active.native_plugins.len(), 1);
+        assert_eq!(active.sidebar_views.len(), 1);
+        assert_eq!(active.commands.len(), 1);
+        let plugin = Arc::clone(&active.native_plugins[0]);
+        assert!(budget.used() > 0);
+
+        // 2) 커맨드 실행 중에 본체 기능을 부르고 결과를 돌려준다. 실패는 오류 문자열로 온다
+        let mut bridge = RecordingBridge::default();
+        let out = plugin.execute_command("mdx.example-native.count", &json!({}), &mut bridge).unwrap();
+        assert_eq!(out["characters"], 5);
+        assert_eq!(bridge.calls.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["editor.activeDocument", "editor.notify"]);
+        assert!(plugin.execute_command("mdx.example-native.none", &json!({}), &mut bridge).unwrap_err().contains("알 수 없는"));
+
+        // 3) 화면 입력 → 상태 반영, 에디터 커맨드 예약과 결과 전달
+        let view_id = active.sidebar_views[0].view_id.as_str();
+        let context = RenderContext { language: "ko".into(), dark: true };
+        plugin.send_event(view_id, &UiEvent::Text { id: "name".into(), value: "홍길동".into() }, &mut bridge).unwrap();
+        plugin.send_event(view_id, &UiEvent::Click { id: "tabs".into() }, &mut bridge).unwrap();
+        assert_eq!(bridge.calls.last().unwrap().1["command"], "workbench.listTabs");
+        let result = CommandResult { request_id: 1, value: json!(["tab"]), error: None };
+        plugin.send_command_result(&result, &mut bridge).unwrap();
+        let view = plugin.render(view_id, &context, &mut bridge).unwrap();
+        assert!(view.body.iter().any(|w| matches!(w, Widget::TextInput { value, .. } if value == "홍길동")));
+        assert!(view.body.contains(&Widget::styled("[\"tab\"]", mdx_ext_api::ui::TextStyle::Code)));
+
+        // 4) 작업 스레드의 갱신 요청이 본체를 깨운다
+        plugin.send_event(view_id, &UiEvent::Click { id: "count".into() }, &mut bridge).unwrap();
+        let started = std::time::Instant::now();
+        while !plugin.take_update_request() {
+            assert!(started.elapsed().as_secs() < 10, "갱신 요청이 오지 않음");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        plugin.tick(&mut bridge).unwrap();
+        assert_eq!(woken.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(plugin.render(view_id, &context, &mut bridge).unwrap().body.contains(&Widget::label("글자 수: 5")));
+
+        // 5) 다시 탐색해도 실행 중인 플러그인을 이어서 쓰고, 끄면 예산을 돌려준다
+        options.running = vec![Arc::clone(&plugin)];
+        let again = load_contributions(&found.extensions, &[], &budget, &options, &mut Vec::new());
+        assert!(Arc::ptr_eq(&again.native_plugins[0], &plugin));
+        drop((again, active, plugin, options));
+        assert_eq!(budget.used(), 0);
     }
 }

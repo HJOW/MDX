@@ -165,6 +165,16 @@ pub fn region_hint_from_locale(locale: Option<&str>) -> Option<&'static str> {
     }
 }
 
+/// 경로를 사람이 읽는 형태로 바꾼다. Windows 의 정규화된 경로 앞에 붙는 `\\?\` 를 뗀다.
+pub fn display_path(path: &std::path::Path) -> String {
+    let text = path.display().to_string();
+    match text.strip_prefix(r"\\?\") {
+        // `\\?\UNC\` 는 네트워크 경로라 그대로 떼면 다른 뜻이 된다
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest.to_string(),
+        _ => text,
+    }
+}
+
 /// 외부 URL(http/https/mailto) 을 운영체제 기본 브라우저로 연다. (PLAN.md 5.5)
 pub fn open_external_url(url: &str) -> Result<(), String> {
     let lower = url.trim().to_ascii_lowercase();

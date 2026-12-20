@@ -56,6 +56,8 @@ pub enum SettingsTab {
     DefaultPrograms,
     /// 확장 기능 관리
     Extensions,
+    /// 확장이 기여한 설정 탭 (`ext.settings_tabs` 의 순번, 21.3)
+    ExtensionView(usize),
 }
 
 /// 지연 로딩 파일 트리 노드 (1.17)
@@ -207,6 +209,8 @@ pub struct AppState {
     pub file_tree: Option<FileTreeNode>,
     pub sidebar_open: bool,
     pub sidebar_tab: SidebarTab,
+    /// 우측 사이드바에 표시하는 확장 화면 ID. 사라졌거나 비어 있으면 첫 화면을 쓴다 (21.3)
+    pub right_sidebar_view: String,
 
     pub find_bar: FindBarState,
     pub folder_search: FolderSearchState,
@@ -352,6 +356,7 @@ impl AppState {
             file_tree: None,
             sidebar_open: false,
             sidebar_tab: SidebarTab::Files,
+            right_sidebar_view: String::new(),
             find_bar: FindBarState::default(),
             folder_search: FolderSearchState::default(),
             goto_line_open: false,
@@ -1045,6 +1050,34 @@ impl AppState {
             .ok();
     }
 
+    /// 백그라운드 폴더 검색이 끝났으면 결과를 반영한다.
+    pub fn poll_folder_search(&mut self) {
+        if let Some(rx) = &self.search_rx
+            && let Ok(res) = rx.try_recv()
+        {
+            self.folder_search.searching = false;
+            match res {
+                Ok(hits) => self.folder_search.hits = hits,
+                Err(err) => self.folder_search.error = Some(err),
+            }
+            self.search_rx = None;
+        }
+    }
+
+    /// 우측 사이드바에 지금 표시할 확장 화면의 순번. 화면을 제공하는 확장이 없으면 없음. (21.3)
+    pub fn current_sidebar_view(&self) -> Option<usize> {
+        let views = &self.ext.sidebar_views;
+        views.iter().position(|v| v.view_id == self.right_sidebar_view).or((!views.is_empty()).then_some(0))
+    }
+
+    /// 우측 사이드바를 열거나 닫고 설정에 저장한다.
+    pub fn set_right_sidebar_open(&mut self, open: bool) {
+        self.config.right_sidebar_open = open;
+        if let Err(e) = self.config.save(&self.paths.config_file) {
+            self.notify(e);
+        }
+    }
+
     /// 활성 문서(또는 선택 영역)에 공백 변환 함수를 적용한다. (Phase 1.19)
     pub fn apply_text_transform(&mut self, op: fn(&str) -> (String, usize)) {
         let Some(tab) = self.tabs.get_mut(self.active_tab) else { return };
@@ -1409,20 +1442,25 @@ pub fn build_command_registry() -> CommandRegistry<AppState> {
 
     reg.register(
         CommandMeta::new(ids::EDIT_FIND_IN_FILES, "폴더 내 전체 검색")
-            .description("작업 폴더 내 모든 파일을 검색한다 (대소문자/정규식 지원)")
+            .description(
+                "작업 폴더 내 모든 파일의 검색을 시작한다 (대소문자/정규식 지원). 결과는 edit.getSearchResults 로 조회한다",
+            )
             .kind(CommandKind::ReadOnly)
             .args_schema(json!({
                 "type": "object",
                 "properties": {
                     "query": { "type": "string" },
                     "caseSensitive": { "type": "boolean" },
-                    "useRegex": { "type": "boolean" }
+                    "useRegex": { "type": "boolean" },
+                    "show": { "type": "boolean", "description": "검색 사이드바를 열지 여부 (기본 true)" }
                 }
             }))
             .keybinding("Ctrl+Shift+F"),
         |s, args| {
-            s.sidebar_open = true;
-            s.sidebar_tab = SidebarTab::Search;
+            if args.get("show").and_then(Value::as_bool).unwrap_or(true) {
+                s.sidebar_open = true;
+                s.sidebar_tab = SidebarTab::Search;
+            }
             if let Some(q) = args.get("query").and_then(Value::as_str) {
                 s.folder_search.query = q.to_string();
                 if let Some(cs) = args.get("caseSensitive").and_then(Value::as_bool) {
@@ -1433,7 +1471,36 @@ pub fn build_command_registry() -> CommandRegistry<AppState> {
                 }
                 s.start_folder_search();
             }
-            Ok(json!({ "searching": s.folder_search.searching }))
+            Ok(json!({ "searching": s.folder_search.searching, "error": s.folder_search.error }))
+        },
+    )
+    .unwrap();
+
+    reg.register(
+        CommandMeta::new(ids::EDIT_GET_SEARCH_RESULTS, "폴더 검색 결과 조회")
+            .description("edit.findInFiles 의 진행 상태와 결과(작업 폴더 기준 상대 경로, 줄 번호, 내용)를 반환한다")
+            .kind(CommandKind::ReadOnly)
+            .args_schema(json!({
+                "type": "object",
+                "properties": { "limit": { "type": "integer", "minimum": 1, "description": "최대 개수 (기본 200)" } }
+            })),
+        |s, args| {
+            s.poll_folder_search();
+            let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(200) as usize;
+            let search = &s.folder_search;
+            let hits: Vec<Value> = search
+                .hits
+                .iter()
+                .take(limit)
+                .map(|h| json!({ "path": h.path.display().to_string(), "line": h.line, "text": h.preview }))
+                .collect();
+            Ok(json!({
+                "query": search.query,
+                "searching": search.searching,
+                "error": search.error,
+                "total": search.hits.len(),
+                "hits": hits,
+            }))
         },
     )
     .unwrap();
@@ -1532,7 +1599,7 @@ pub fn build_command_registry() -> CommandRegistry<AppState> {
                 tab.buffer.read_line(l, &mut buf).map_err(|e| CommandError::Failed(e.to_string()))?;
                 lines.push(buf.clone());
             }
-            Ok(json!({ "startLine": start + 1, "endLine": end, "text": lines.join("\n") }))
+            Ok(json!({ "startLine": start + 1, "endLine": end, "totalLines": total, "text": lines.join("\n") }))
         },
     )
     .unwrap();
@@ -1710,9 +1777,47 @@ pub fn build_command_registry() -> CommandRegistry<AppState> {
     .unwrap();
 
     reg.register(
+        CommandMeta::new(ids::VIEW_TOGGLE_RIGHT_SIDEBAR, "우측 사이드바 표시/숨기기")
+            .description("확장 기능이 제공하는 화면(AI Agent 등)을 우측 사이드바에 표시하거나 숨긴다")
+            .kind(CommandKind::Mutating)
+            .args_schema(json!({
+                "type": "object",
+                "properties": {
+                    "open": { "type": "boolean", "description": "생략하면 반대로 바꾼다" },
+                    "view": { "type": "string", "description": "표시할 확장 화면 ID" }
+                }
+            }))
+            .keybinding("Ctrl+Alt+B"),
+        |s, args| {
+            if s.ext.sidebar_views.is_empty() {
+                return Err(CommandError::Unavailable("우측 사이드바에 표시할 확장 화면이 없습니다".into()));
+            }
+            if let Some(view) = args.get("view").and_then(Value::as_str) {
+                if !s.ext.sidebar_views.iter().any(|v| v.view_id == view) {
+                    return Err(CommandError::InvalidArgs(format!("알 수 없는 화면: {view}")));
+                }
+                s.right_sidebar_view = view.to_string();
+            }
+            let open = args.get("open").and_then(Value::as_bool).unwrap_or(!s.config.right_sidebar_open);
+            s.set_right_sidebar_open(open);
+            Ok(json!({ "open": open }))
+        },
+    )
+    .unwrap();
+
+    reg.register(
         CommandMeta::new(ids::VIEW_SETTINGS, "설정")
-            .kind(CommandKind::ReadOnly),
-        |s, _| {
+            .kind(CommandKind::ReadOnly)
+            .args_schema(json!({
+                "type": "object",
+                "properties": { "tab": { "type": "string", "description": "처음 보여 줄 확장 설정 탭의 화면 ID" } }
+            })),
+        |s, args| {
+            if let Some(tab) = args.get("tab").and_then(Value::as_str)
+                && let Some(index) = s.ext.settings_tabs.iter().position(|v| v.view_id == tab)
+            {
+                s.settings_tab = SettingsTab::ExtensionView(index);
+            }
             s.settings_open = true;
             s.settings_focus_requested = true;
             s.assoc_status = None;
@@ -2006,6 +2111,38 @@ mod tests {
                     json!({ "startLine": 1, "startCol": 0 })] {
             assert!(matches!(reg.execute(&mut s, ids::EDIT_COLUMN_SELECT, bad), Err(CommandError::InvalidArgs(_))));
         }
+    }
+
+    #[test]
+    fn folder_search_results_can_be_read_without_opening_the_sidebar() {
+        let dir = std::env::temp_dir().join(format!("mdx_search_results_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "one\nneedle here\n").unwrap();
+        let reg = build_command_registry();
+        let mut s = AppState::new(false);
+
+        // 열린 폴더가 없으면 이유를 돌려준다
+        let out = reg.execute(&mut s, ids::EDIT_FIND_IN_FILES, json!({ "query": "needle", "show": false })).unwrap();
+        assert!(out["searching"] == false && out["error"].is_string());
+
+        s.open_folder(dir.clone());
+        s.sidebar_open = false;
+        let out = reg.execute(&mut s, ids::EDIT_FIND_IN_FILES, json!({ "query": "needle", "show": false })).unwrap();
+        assert!(out["searching"] == true && out["error"].is_null());
+        assert!(!s.sidebar_open);
+        let started = Instant::now();
+        let results = loop {
+            let out = reg.execute(&mut s, ids::EDIT_GET_SEARCH_RESULTS, json!({ "limit": 5 })).unwrap();
+            if out["searching"] == false {
+                break out;
+            }
+            assert!(started.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(results["total"], 1);
+        assert_eq!((&results["hits"][0]["path"], &results["hits"][0]["line"]), (&json!("a.txt"), &json!(2)));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

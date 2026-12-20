@@ -171,6 +171,9 @@ impl MdxApp {
 
         let mut registry = build_command_registry();
         crate::ext_ui::reload_extensions(&mut state, Some(&mut registry));
+        // 네이티브 플러그인의 작업 스레드가 화면 갱신을 요청하면 다음 프레임을 그린다 (21.3)
+        let plugin_wakeup = cc.egui_ctx.clone();
+        state.ext.waker.set_callback(move || plugin_wakeup.request_repaint());
 
         // 파일 감시자(1.15) 초기화
         let watch_tx = state.watch_tx.clone();
@@ -439,15 +442,12 @@ impl MdxApp {
         }
 
         // 3) 폴더 검색 결과 수신
-        if let Some(rx) = &self.state.search_rx
-            && let Ok(res) = rx.try_recv()
-        {
-            self.state.folder_search.searching = false;
-            match res {
-                Ok(hits) => self.state.folder_search.hits = hits,
-                Err(err) => self.state.folder_search.error = Some(err),
-            }
-            self.state.search_rx = None;
+        self.state.poll_folder_search();
+
+        // 4) 네이티브 플러그인의 갱신 요청과 예약한 커맨드 (21.4)
+        if crate::ext_ui::pump_native_plugins(&mut self.state, &self.registry) {
+            self.process_deferred_dialogs();
+            self.sync_watched_files();
         }
     }
 
@@ -472,6 +472,9 @@ impl MdxApp {
         let mut triggered: Option<(&'static str, Value)> = None;
         let mut close_overlays = false;
         let mut cycle_tab: Option<isize> = None;
+        // 입력창(찾기, 우측 사이드바 등)에서 누른 실행 취소는 문서가 아니라 그 입력창의 것이다
+        let typing_elsewhere = ctx.text_edit_focused();
+        let has_right_sidebar = !self.state.ext.sidebar_views.is_empty();
 
         ctx.input(|i| {
             let ctrl = i.modifiers.ctrl || i.modifiers.command;
@@ -496,7 +499,14 @@ impl MdxApp {
                 self.state.chord_ctrl_k = true;
                 return;
             }
-            if ctrl && shift && i.key_pressed(Key::P) {
+            if ctrl && i.modifiers.alt && i.key_pressed(Key::B) {
+                // 화면을 제공하는 확장이 없으면 아무 일도 하지 않는다
+                if has_right_sidebar {
+                    triggered = Some((ids::VIEW_TOGGLE_RIGHT_SIDEBAR, json!({})));
+                }
+            } else if ctrl && typing_elsewhere && (i.key_pressed(Key::Z) || i.key_pressed(Key::Y)) {
+                // 입력창이 처리한다
+            } else if ctrl && shift && i.key_pressed(Key::P) {
                 triggered = Some((ids::WORKBENCH_COMMAND_PALETTE, json!({})));
             } else if ctrl && shift && i.key_pressed(Key::S) {
                 triggered = Some((ids::FILE_SAVE_AS, json!({})));
@@ -658,7 +668,10 @@ impl eframe::App for MdxApp {
                 });
         }
 
-        // 6) 중앙 영역 (배너 + 찾기/바꾸기 + 편집기)
+        // 6) 우측 사이드바 (네이티브 플러그인 화면, 21.3)
+        self.draw_right_sidebar(ui);
+
+        // 7) 중앙 영역 (배너 + 찾기/바꾸기 + 편집기)
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(to_color32(self.state.active_theme().ui.background)))
             .show(ui, |ui| {
@@ -669,7 +682,7 @@ impl eframe::App for MdxApp {
                 self.draw_main_editor(ui);
             });
 
-        // 7) 팝업/모달 창
+        // 8) 팝업/모달 창
         self.draw_modals(&ctx);
 
         // `--measure-mem` 측정 모드 지원
@@ -801,6 +814,12 @@ impl MdxApp {
                     cmd_to_run = Some((ids::VIEW_TOGGLE_SIDEBAR, json!({})));
                     ui.close();
                 }
+                if !self.state.ext.sidebar_views.is_empty()
+                    && ui.button(format!("{}  (Ctrl+Alt+B)", i18n.get("cmd_view_toggle_right_sidebar"))).clicked()
+                {
+                    cmd_to_run = Some((ids::VIEW_TOGGLE_RIGHT_SIDEBAR, json!({})));
+                    ui.close();
+                }
                 if ui.button(i18n.get("cmd_view_toggle_theme")).clicked() {
                     cmd_to_run = Some((ids::VIEW_TOGGLE_THEME, json!({})));
                     ui.close();
@@ -881,6 +900,17 @@ impl MdxApp {
                 &format!("{} (Ctrl+O)", i18n.get("cmd_file_open")),
             ) {
                 command = Some(ids::FILE_OPEN);
+            }
+            // 우측 사이드바 여닫기 버튼은 화면을 제공하는 확장이 있을 때만 오른쪽 끝에 표시한다 (21.3)
+            if let Some(index) = self.state.current_sidebar_view() {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let title = self.state.ext.sidebar_views[index].title.as_str();
+                    let tooltip = format!("{} (Ctrl+Alt+B)", i18n.get("cmd_view_toggle_right_sidebar"));
+                    if ui.selectable_label(self.state.config.right_sidebar_open, title).on_hover_text(tooltip).clicked()
+                    {
+                        command = Some(ids::VIEW_TOGGLE_RIGHT_SIDEBAR);
+                    }
+                });
             }
         });
 
@@ -1258,6 +1288,34 @@ impl MdxApp {
                 }
             }
         }
+    }
+
+    /// 우측 사이드바: 네이티브 플러그인이 기여한 화면. 화면이 없으면 열어 둔 설정이어도 표시하지 않는다. (21.3)
+    fn draw_right_sidebar(&mut self, ui: &mut Ui) {
+        let Some(current) = self.state.current_sidebar_view().filter(|_| self.state.config.right_sidebar_open) else {
+            return;
+        };
+        let views = self.state.ext.sidebar_views.clone();
+        egui::Panel::right("mdx_right_sidebar").default_size(330.0).min_size(240.0).show(ui, |ui| {
+            let mut close = false;
+            ui.horizontal(|ui| {
+                // 화면이 여러 개면 탭으로 고른다
+                for (index, view) in views.iter().enumerate() {
+                    if ui.selectable_label(index == current, view.title.as_str()).clicked() {
+                        self.state.right_sidebar_view = view.view_id.clone();
+                    }
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    close = ui.small_button("×").on_hover_text(self.state.i18n.get("right_sidebar_close")).clicked();
+                });
+            });
+            ui.separator();
+            let placement = crate::native_ui::Placement::Sidebar;
+            crate::ext_ui::draw_extension_view(ui, &mut self.state, &views[current], placement);
+            if close {
+                self.state.set_right_sidebar_open(false);
+            }
+        });
     }
 
     /// 파일 트리 사이드바 (지연 로딩)

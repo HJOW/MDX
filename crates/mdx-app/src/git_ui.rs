@@ -1286,7 +1286,8 @@ pub fn register_git_commands(reg: &mut mdx_core::command::CommandRegistry<AppSta
                 "type": "object",
                 "properties": {
                     "path": { "type": "string" },
-                    "staged": { "type": "boolean" }
+                    "staged": { "type": "boolean" },
+                    "show": { "type": "boolean", "description": "Diff 창을 열지 여부 (기본 true)" }
                 }
             })),
         move |s, args| {
@@ -1296,7 +1297,9 @@ pub fn register_git_commands(reg: &mut mdx_core::command::CommandRegistry<AppSta
             let diffs = cli
                 .parsed_diff(&root, path.as_deref(), staged)
                 .map_err(|e| CommandError::Failed(e.to_string()))?;
-            open_diff_viewer(s, path, staged);
+            if args.get("show").and_then(Value::as_bool).unwrap_or(true) {
+                open_diff_viewer(s, path, staged);
+            }
             Ok(json!({ "diffs": diffs }))
         },
     )
@@ -1530,11 +1533,20 @@ pub fn register_git_commands(reg: &mut mdx_core::command::CommandRegistry<AppSta
         CommandMeta::new(ids::GIT_LOG, "Git: 커밋 기록 보기")
             .description("저장소 커밋 기록 목록을 조회하고 사이드바 기록 탭을 연다")
             .kind(CommandKind::ReadOnly)
-            .args_schema(json!({ "type": "object", "properties": { "limit": { "type": "integer", "minimum": 1 } } })),
+            .args_schema(json!({
+                "type": "object",
+                "properties": {
+                    "limit": { "type": "integer", "minimum": 1 },
+                    "show": { "type": "boolean", "description": "사이드바 기록 탭을 열지 여부 (기본 true)" }
+                }
+            })),
         move |s, args| {
             let (cli, root) = require_repo(s)?;
             let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(40) as usize;
             let commits = cli.commit_log(&root, limit, None, true).map_err(|e| CommandError::Failed(e.to_string()))?;
+            if !args.get("show").and_then(Value::as_bool).unwrap_or(true) {
+                return Ok(json!({ "commits": commits }));
+            }
             s.git.commits = commits.clone();
             s.git.history_file_only = false;
             s.sidebar_open = true;

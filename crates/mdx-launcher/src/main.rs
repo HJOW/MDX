@@ -65,6 +65,8 @@ fn main() -> ExitCode {
     if let Some(guard) = splash_guard {
         guard.close();
     }
+    // 네이티브 플러그인 등 아직 돌고 있는 스레드가 본체 코드를 쓸 수 있으므로 내리지 않고 프로세스 종료에 맡긴다
+    std::mem::forget(lib);
     if exit_code == 0 {
         ExitCode::SUCCESS
     } else {

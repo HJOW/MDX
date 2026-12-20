@@ -1,0 +1,20 @@
+# 네이티브 플러그인 예제 매니페스트
+# 빌드한 mdx_example_native.dll (Linux: libmdx_example_native.so) 을 이 파일과 같은 폴더에 둔다.
+
+id = "mdx.example-native"
+name = "네이티브 플러그인 예제"
+version = "0.1.0"
+api_version = 2
+description = "Rust DLL/SO 플러그인 예제. 작업 스레드에서 활성 문서의 글자 수를 세어 우측 사이드바에 표시한다."
+authors = ["MDX"]
+native = "mdx_example_native"
+
+[[contributes.commands]]
+id = "mdx.example-native.count"
+title = "예제: 글자 수 세기"
+description = "활성 문서의 글자 수(공백 포함)를 돌려준다"
+kind = "readOnly"
+
+[[contributes.sidebar_views]]
+id = "mdx.example-native.panel"
+title = "네이티브 예제"

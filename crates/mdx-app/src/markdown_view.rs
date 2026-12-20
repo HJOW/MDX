@@ -16,7 +16,8 @@ use egui::{
 use mdx_core::config::AppConfig;
 use mdx_core::theme::{Theme, ThemeKind};
 use mdx_markdown::{
-    DocumentLayout, ImageCache, InlineRun, LayoutItem, LayoutOptions, WrappedLine, layout_markdown, parse_markdown,
+    DocumentLayout, HighlightedCodeLine, ImageCache, InlineRun, LayoutItem, LayoutOptions, WrappedLine,
+    layout_markdown, parse_markdown,
 };
 use mdx_mermaid::{DiagramTheme, MermaidCache};
 use mdx_syntax::SyntaxEngine;
@@ -240,33 +241,7 @@ pub fn show_markdown_view(
                                         if let Some(lang) = language {
                                             ui.small(RichText::new(lang).color(to_color32(theme.ui.gutter_foreground)));
                                         }
-                                        let mono = FontId::monospace((config.font_size * 0.92).max(10.0));
-                                        let mut job = LayoutJob::default();
-                                        for (li, line) in lines.iter().enumerate() {
-                                            if li > 0 {
-                                                job.append("\n", 0.0, TextFormat::simple(mono.clone(), fg));
-                                            }
-                                            if line.spans.is_empty() {
-                                                job.append(&line.text, 0.0, TextFormat::simple(mono.clone(), fg));
-                                            } else {
-                                                let mut cur = 0usize;
-                                                for sp in &line.spans {
-                                                    let s = sp.range.start.clamp(cur, line.text.len());
-                                                    let e = sp.range.end.clamp(s, line.text.len());
-                                                    if s > cur {
-                                                        job.append(&line.text[cur..s], 0.0, TextFormat::simple(mono.clone(), fg));
-                                                    }
-                                                    if e > s {
-                                                        let c = to_color32(theme.token_color(sp.kind));
-                                                        job.append(&line.text[s..e], 0.0, TextFormat::simple(mono.clone(), c));
-                                                    }
-                                                    cur = e;
-                                                }
-                                                if cur < line.text.len() {
-                                                    job.append(&line.text[cur..], 0.0, TextFormat::simple(mono.clone(), fg));
-                                                }
-                                            }
-                                        }
+                                        let job = code_block_job(lines, theme, config.font_size);
                                         ui.add(egui::Label::new(job).selectable(true));
                                     });
                             });
@@ -425,6 +400,124 @@ pub fn show_markdown_view(
     action
 }
 
+/// 문법 강조된 코드 블록을 글자 배치로 만든다.
+fn code_block_job(lines: &[HighlightedCodeLine], theme: &Theme, font_size: f32) -> LayoutJob {
+    let mono = FontId::monospace((font_size * 0.92).max(10.0));
+    let fg = to_color32(theme.ui.foreground);
+    let mut job = LayoutJob::default();
+    for (li, line) in lines.iter().enumerate() {
+        if li > 0 {
+            job.append("\n", 0.0, TextFormat::simple(mono.clone(), fg));
+        }
+        // 강조 구간 사이의 글자는 기본 색으로 채운다
+        let mut cur = 0usize;
+        for sp in &line.spans {
+            let s = sp.range.start.clamp(cur, line.text.len());
+            let e = sp.range.end.clamp(s, line.text.len());
+            if s > cur {
+                job.append(&line.text[cur..s], 0.0, TextFormat::simple(mono.clone(), fg));
+            }
+            if e > s {
+                let c = to_color32(theme.token_color(sp.kind));
+                job.append(&line.text[s..e], 0.0, TextFormat::simple(mono.clone(), c));
+            }
+            cur = e;
+        }
+        if cur < line.text.len() {
+            job.append(&line.text[cur..], 0.0, TextFormat::simple(mono.clone(), fg));
+        }
+    }
+    job
+}
+
+/// 짧은 Markdown 글(AI 답변 등)을 배치한다. (21.3)
+///
+/// 신뢰할 수 없는 글일 수 있으므로 이미지를 불러오지 않는다. Mermaid 는 원문을 코드로 보여 준다.
+pub fn layout_snippet(text: &str, max_width: f32, font_size: f32, syntax_engine: &SyntaxEngine) -> DocumentLayout {
+    layout_markdown(
+        &parse_markdown(text),
+        LayoutOptions { max_width, base_font_size: font_size },
+        syntax_engine,
+        &mut |_, max_w| (max_w.min(280.0), 28.0),
+        &mut |_, max_w| (max_w, 28.0),
+    )
+}
+
+/// [`layout_snippet`] 결과를 그린다. 사용자가 누른 http(s) 링크를 돌려준다. (앵커·파일 링크는 무시)
+pub fn show_snippet(ui: &mut Ui, layout: &DocumentLayout, theme: &Theme, font_size: f32) -> Option<String> {
+    let fg = to_color32(theme.ui.foreground);
+    let link = to_color32(theme.syntax.link);
+    let code_bg = to_color32(theme.ui.background);
+    let heading = to_color32(theme.syntax.heading);
+    let mut action = None;
+    let mut anchor = None;
+    let mut lines_at = |ui: &mut Ui, lines: &[WrappedLine], size: f32, bold: bool, color: Color32| {
+        draw_wrapped_lines(ui, lines, size, bold, color, link, code_bg, None, &mut anchor, &mut action);
+    };
+    let code_frame = |ui: &mut Ui, job: LayoutJob| {
+        egui::Frame::NONE.fill(code_bg).corner_radius(CornerRadius::same(4)).inner_margin(egui::Margin::same(6)).show(
+            ui,
+            |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.add(egui::Label::new(job).wrap().selectable(true));
+            },
+        );
+    };
+    for (index, block) in layout.blocks.iter().enumerate() {
+        if index > 0 {
+            ui.add_space(block.space_before.min(10.0));
+        }
+        match &block.item {
+            // 좁은 사이드바에서는 제목을 본문보다 조금만 크게 쓴다
+            LayoutItem::Heading { lines, font_size: size, .. } => {
+                lines_at(ui, lines, size.min(font_size * 1.25), true, heading);
+            }
+            LayoutItem::Paragraph { indent, prefix, lines, .. } => {
+                ui.horizontal_top(|ui| {
+                    ui.add_space(*indent);
+                    if let Some(prefix) = prefix {
+                        ui.label(RichText::new(prefix.trim_end()).size(font_size).color(fg));
+                    }
+                    ui.vertical(|ui| lines_at(ui, lines, font_size, false, fg));
+                });
+            }
+            LayoutItem::CodeBlock { lines, .. } => code_frame(ui, code_block_job(lines, theme, font_size)),
+            LayoutItem::Mermaid { source, .. } => {
+                let font = FontId::monospace((font_size * 0.92).max(10.0));
+                code_frame(ui, LayoutJob::simple(source.clone(), font, fg, f32::INFINITY));
+            }
+            LayoutItem::Table { headers, rows, col_widths, .. } => {
+                egui::ScrollArea::horizontal().id_salt(("md_snippet_tbl", index)).show(ui, |ui| {
+                    egui::Grid::new(("md_snippet_grid", index)).striped(true).spacing([10.0, 4.0]).show(ui, |ui| {
+                        // 머리글과 본문을 같은 방식으로 그린다
+                        for (row, bold) in std::iter::once((headers, true)).chain(rows.iter().map(|r| (r, false))) {
+                            for (col, cell) in row.iter().enumerate() {
+                                let width = col_widths.get(col).copied().unwrap_or(120.0);
+                                ui.allocate_ui(Vec2::new(width, 0.0), |ui| lines_at(ui, cell, font_size, bold, fg));
+                            }
+                            ui.end_row();
+                        }
+                    });
+                });
+            }
+            LayoutItem::ThematicBreak { .. } => {
+                ui.separator();
+            }
+            LayoutItem::Image { url, alt, .. } => {
+                ui.small(RichText::new(format!("[이미지: {alt} ({url})]")).color(fg));
+            }
+            LayoutItem::DetailsHeader { summary, .. } => {
+                ui.label(RichText::new(format!("▸ {summary}")).strong().color(fg));
+            }
+            LayoutItem::RawHtml { lines } => lines_at(ui, lines, font_size * 0.9, false, fg),
+        }
+    }
+    match action {
+        Some(MarkdownAction::OpenUrl(url)) if !url.to_ascii_lowercase().starts_with("mailto:") => Some(url),
+        _ => None,
+    }
+}
+
 /// 줄 나눔된 인라인 런 목록을 선택/링크 가능한 형태로 그린다.
 #[allow(clippy::too_many_arguments)]
 fn draw_wrapped_lines(
@@ -463,7 +556,8 @@ fn draw_wrapped_lines(
                 for run in &line.runs {
                     if let Some(dest) = &run.style.link {
                         let rich = RichText::new(&run.text).size(font_size).color(link_color).underline();
-                        if ui.link(rich).clicked() {
+                        // 표시 글자와 실제 주소가 다를 수 있으므로 누르기 전에 주소를 보여 준다
+                        if ui.link(rich).on_hover_text(dest).clicked() {
                             resolve_link_click(dest, base_dir, anchor_jump, action);
                         }
                     } else {

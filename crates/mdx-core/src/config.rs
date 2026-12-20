@@ -81,6 +81,10 @@ pub struct AppConfig {
     pub memo_enabled: bool,
     /// 비활성화된 확장 ID 목록
     pub disabled_extensions: Vec<String>,
+    /// 사용자가 실행을 승인한 네이티브(DLL/SO) 확장 ID 목록. 사용자 폴더의 네이티브 확장은 여기 있어야 로드한다 (21.4)
+    pub approved_native_extensions: Vec<String>,
+    /// 우측 사이드바 표시 여부 (확장이 화면을 제공할 때만 나타남, 21.3)
+    pub right_sidebar_open: bool,
     /// 사용자 단축키 재정의 (`command_id` -> `"Ctrl+..."`)
     pub keybindings: BTreeMap<String, String>,
 }
@@ -105,6 +109,8 @@ impl Default for AppConfig {
             mcp_confirm_destructive: true,
             memo_enabled: false,
             disabled_extensions: Vec::new(),
+            approved_native_extensions: Vec::new(),
+            right_sidebar_open: false,
             keybindings: BTreeMap::new(),
         }
     }

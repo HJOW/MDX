@@ -12,6 +12,7 @@ pub mod fonts;
 pub mod git_ui;
 pub mod linux_assoc;
 pub mod markdown_view;
+pub mod native_ui;
 pub mod notices;
 pub mod platform;
 pub mod print_bridge;
@@ -440,6 +441,16 @@ fn run_large_file_benchmark(size_mb: u64) -> i32 {
     }
 }
 
+/// 화면이 없는 모드에서 처리할 수 없는 대화상자 요청을 지운다.
+fn clear_dialog_requests(st: &mut state::AppState) {
+    st.request_open_file_dialog = false;
+    st.request_open_folder_dialog = false;
+    st.request_save_as_dialog = false;
+    st.request_save_encoding_dialog = None;
+    st.request_print_preview = false;
+    st.request_clone_url = None;
+}
+
 /// GUI 없이 로컬 IPC 서버만 띄워 UI 불필요 커맨드를 처리하는 헤드리스 MCP 모드 (PLAN.md 9.6)
 fn run_headless_mcp() -> i32 {
     use std::sync::Mutex;
@@ -457,6 +468,7 @@ fn run_headless_mcp() -> i32 {
     let registry = Arc::new(registry);
     let stop_flag = Arc::new(AtomicBool::new(false));
     let stop_clone = Arc::clone(&stop_flag);
+    let (pump_state, pump_registry) = (Arc::clone(&shared_state), Arc::clone(&registry));
 
     let endpoint = IpcEndpoint::default_for_user();
     let mut server = match IpcServer::start(endpoint, move |req: IpcRequest| match req.method.as_str() {
@@ -500,12 +512,7 @@ fn run_headless_mcp() -> i32 {
                         || st.request_print_preview
                         || st.request_clone_url.is_some()
                     {
-                        st.request_open_file_dialog = false;
-                        st.request_open_folder_dialog = false;
-                        st.request_save_as_dialog = false;
-                        st.request_save_encoding_dialog = None;
-                        st.request_print_preview = false;
-                        st.request_clone_url = None;
+                        clear_dialog_requests(&mut st);
                         return IpcResponse::failure(
                             "헤드리스 모드에서는 대화상자 대신 경로(path/targetDir) 인자를 직접 전달해야 합니다",
                         );
@@ -570,6 +577,12 @@ fn run_headless_mcp() -> i32 {
     // 종료 신호가 올 때까지 헤드리스 서버를 유지한다
     while !stop_flag.load(Ordering::Acquire) {
         std::thread::sleep(std::time::Duration::from_millis(100));
+        // GUI 의 프레임 대신 여기서 네이티브 플러그인의 요청을 처리한다 (21.4)
+        if let Ok(mut st) = pump_state.lock()
+            && ext_ui::pump_native_plugins(&mut st, &pump_registry)
+        {
+            clear_dialog_requests(&mut st);
+        }
     }
     server.stop();
     0

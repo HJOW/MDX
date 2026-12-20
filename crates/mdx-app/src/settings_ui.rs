@@ -85,7 +85,7 @@ pub fn bundled_fonts_dir() -> Option<std::path::PathBuf> {
         .and_then(|p| p.parent().map(|d| d.join("assets").join("fonts")))
 }
 
-/// 설정 창 본문을 6개 탭으로 렌더링하고 변경 시 즉시 저장한다.
+/// 설정 창 본문을 6개 기본 탭과 확장이 기여한 탭으로 렌더링하고 변경 시 즉시 저장한다.
 ///
 /// 확장 목록·활성 상태가 바뀌면 호출자가 런타임을 다시 로드하도록 `true` 를 반환한다.
 fn draw_settings_body(ui: &mut Ui, state: &mut AppState) -> bool {
@@ -125,6 +125,10 @@ fn draw_settings_body(ui: &mut Ui, state: &mut AppState) -> bool {
             SettingsTab::Extensions,
             state.i18n.get("settings_section_extensions"),
         );
+        // 네이티브 플러그인이 기여한 설정 탭 (21.3)
+        for (index, tab) in state.ext.settings_tabs.iter().enumerate() {
+            ui.selectable_value(&mut state.settings_tab, SettingsTab::ExtensionView(index), tab.title.as_str());
+        }
     });
     ui.separator();
 
@@ -412,6 +416,11 @@ fn draw_settings_body(ui: &mut Ui, state: &mut AppState) -> bool {
                 // 확장 기능 관리는 사이드바 대신 설정 창에서 활성 상태와 오류를 함께 표시한다.
                 ui.heading(state.i18n.get("settings_section_extensions"));
                 extensions_changed = crate::ext_ui::draw_extensions_settings(ui, state);
+            }
+            SettingsTab::ExtensionView(index) => {
+                if let Some(tab) = state.ext.settings_tabs.get(index).cloned() {
+                    crate::ext_ui::draw_extension_view(ui, state, &tab, crate::native_ui::Placement::Settings);
+                }
             }
         }
     });

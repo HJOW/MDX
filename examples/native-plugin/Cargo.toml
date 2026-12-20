@@ -1,0 +1,26 @@
+# 네이티브 플러그인 예제 (PLAN.md 21.5)
+#
+# 저장소 밖에서 만들 때는 아래 workspace 상속 대신 값을 직접 쓰고,
+# mdx-ext-api 는 `{ git = "<MDX 저장소 주소>" }` 또는 로컬 경로로 지정한다. (docs/EXTENSIONS.md 참고)
+
+[package]
+name = "mdx-example-native"
+description = "MDX 네이티브(DLL/SO) 플러그인 예제"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+# extension.toml 의 native 값과 같아야 한다
+name = "mdx_example_native"
+# cdylib: MDX 가 로드하는 DLL/SO
+crate-type = ["cdylib"]
+
+[dependencies]
+mdx-ext-api.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

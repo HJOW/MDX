@@ -225,6 +225,8 @@ pub mod ids {
     pub const EDIT_REPLACE: &str = "edit.replace";
     /// 폴더 내 전체 파일 검색
     pub const EDIT_FIND_IN_FILES: &str = "edit.findInFiles";
+    /// 폴더 내 전체 파일 검색의 진행 상태와 결과 조회 — MCP·확장용
+    pub const EDIT_GET_SEARCH_RESULTS: &str = "edit.getSearchResults";
     /// 줄로 이동
     pub const EDIT_GOTO_LINE: &str = "edit.gotoLine";
     /// 각 줄 양 끝 공백 제거
@@ -251,6 +253,8 @@ pub mod ids {
     pub const VIEW_SET_LANGUAGE: &str = "view.setLanguage";
     /// 사이드바 표시/숨기기
     pub const VIEW_TOGGLE_SIDEBAR: &str = "view.toggleSidebar";
+    /// 우측 사이드바(확장 화면) 표시/숨기기 (21.3)
+    pub const VIEW_TOGGLE_RIGHT_SIDEBAR: &str = "view.toggleRightSidebar";
     /// 설정 열기
     pub const VIEW_SETTINGS: &str = "view.settings";
 

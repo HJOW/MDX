@@ -2,17 +2,29 @@
 //!
 //! 써드파티 확장 기능 개발용 공개 API (AGENTS.md 세부 기능 13).
 //!
-//! 확장 방식 (HISTORY.md D-10 추천안 / PLAN.md Phase 10):
+//! 확장 방식 (HISTORY.md D-10 / PLAN.md Phase 10, 21):
 //! 1. **선언형 확장** — `extension.toml` 만으로 언어 매핑, 문법 정의, 테마, 단축키를 기여한다. (코드 없음)
-//! 2. **코드 확장** — WebAssembly 모듈(`main`)로 커맨드를 구현한다. 런타임/호스트 API 는 D-10 확정 후 정의.
+//! 2. **WASM 코드 확장** — WebAssembly 모듈(`main`)로 커맨드를 구현한다. 샌드박스 안에서 실행된다.
+//! 3. **네이티브 플러그인** — Rust 로 만든 DLL/SO(`native`)로 커맨드와 화면을 구현한다. 본체와 같은 권한으로
+//!    실행된다. [`sdk::NativePlugin`] 을 구현하고 [`export_native_plugin!`] 으로 내보낸다.
 //!
 //! 이 크레이트는 확장 작성자가 의존하는 안정 API 이므로, 호환성을 깨는 변경 시 [`API_VERSION`] 을 올린다.
+
+pub mod native;
+pub mod sdk;
+pub mod ui;
 
 use serde::Deserialize;
 use thiserror::Error;
 
 /// 확장 API 버전. 매니페스트의 `api_version` 이 이보다 크면 로드하지 않는다.
-pub const API_VERSION: u32 = 1;
+///
+/// - 1: 선언형 확장, WASM 코드 확장
+/// - 2: 네이티브 플러그인(`native`), 화면 기여(`sidebar_views`, `settings_tabs`), 커맨드의 설명·종류·인자 스키마
+pub const API_VERSION: u32 = 2;
+
+/// 네이티브 플러그인을 쓸 수 있는 최소 확장 API 버전
+pub const NATIVE_MIN_API_VERSION: u32 = 2;
 
 /// 확장 매니페스트 파일 이름
 pub const MANIFEST_FILE_NAME: &str = "extension.toml";
@@ -37,6 +49,10 @@ pub struct ExtensionManifest {
     /// 코드 확장 진입점 (WASM 파일 상대 경로). 선언형 확장은 생략.
     #[serde(default)]
     pub main: Option<String>,
+    /// 네이티브 플러그인 라이브러리 이름. 플랫폼별 접두사·확장자는 쓰지 않는다.
+    /// 예: `"my_plugin"` → Windows `my_plugin.dll`, Linux `libmy_plugin.so`
+    #[serde(default)]
+    pub native: Option<String>,
     /// 기여 항목
     #[serde(default)]
     pub contributes: Contributes,
@@ -60,6 +76,21 @@ pub struct Contributes {
     /// 단축키
     #[serde(default)]
     pub keybindings: Vec<KeybindingContribution>,
+    /// 우측 사이드바 화면 (네이티브 플러그인 전용)
+    #[serde(default)]
+    pub sidebar_views: Vec<ViewContribution>,
+    /// 설정 창 탭 (네이티브 플러그인 전용)
+    #[serde(default)]
+    pub settings_tabs: Vec<ViewContribution>,
+}
+
+/// 화면 기여 (우측 사이드바, 설정 탭)
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct ViewContribution {
+    /// 화면 ID ("확장ID." 으로 시작해야 함)
+    pub id: String,
+    /// 탭에 표시할 이름
+    pub title: String,
 }
 
 /// 언어 기여
@@ -100,9 +131,31 @@ pub struct CommandContribution {
     pub id: String,
     /// 표시 이름
     pub title: String,
+    /// 설명 (MCP 도구 설명으로도 사용)
+    #[serde(default)]
+    pub description: String,
+    /// 부작용 종류. `destructive` 는 MCP 에서 호출할 때 사용자 확인을 거친다
+    #[serde(default)]
+    pub kind: ContributedCommandKind,
+    /// 인자 JSON Schema (JSON 문자열). 생략하면 인자 없음
+    #[serde(default)]
+    pub args_schema: Option<String>,
     /// MCP 노출 여부
     #[serde(default = "default_true")]
     pub expose_to_mcp: bool,
+}
+
+/// 확장 커맨드의 부작용 종류
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ContributedCommandKind {
+    /// 조회만 함
+    ReadOnly,
+    /// 상태를 바꾸지만 되돌릴 수 있음
+    #[default]
+    Mutating,
+    /// 되돌리기 어려움 (외부 전송, 비용 발생, 파일 덮어쓰기 등)
+    Destructive,
 }
 
 /// 단축키 기여
@@ -161,6 +214,33 @@ impl ExtensionManifest {
         if let Some(bad) = self.contributes.commands.iter().find(|c| !c.id.starts_with(&prefix)) {
             return Err(ManifestError::Invalid(format!("커맨드 ID 는 '{prefix}' 으로 시작해야 합니다: {}", bad.id)));
         }
+        self.validate_native(&prefix)
+    }
+
+    /// 네이티브 플러그인 항목과 화면 기여를 검증한다.
+    fn validate_native(&self, prefix: &str) -> Result<(), ManifestError> {
+        let invalid = |message: String| Err(ManifestError::Invalid(message));
+        if let Some(name) = &self.native {
+            if self.main.is_some() {
+                return invalid("main(WASM)과 native(DLL/SO)는 함께 쓸 수 없습니다".into());
+            }
+            if self.api_version < NATIVE_MIN_API_VERSION {
+                return invalid(format!("native 플러그인은 api_version = {NATIVE_MIN_API_VERSION} 이상이어야 합니다"));
+            }
+            // 경로나 확장자를 넣지 못하게 해서 확장 폴더 안의 라이브러리만 가리키게 한다
+            if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+                return invalid(format!("native 는 영문, 숫자, '_', '-' 로 된 라이브러리 이름이어야 합니다: {name}"));
+            }
+        }
+        // 화면 기여는 그릴 코드가 있는 네이티브 플러그인만 쓸 수 있고, ID 는 커맨드처럼 접두사를 강제한다
+        for view in self.contributes.sidebar_views.iter().chain(&self.contributes.settings_tabs) {
+            if self.native.is_none() {
+                return invalid(format!("화면 기여에는 native 플러그인이 필요합니다: {}", view.id));
+            }
+            if !view.id.starts_with(prefix) {
+                return invalid(format!("화면 ID 는 '{prefix}' 으로 시작해야 합니다: {}", view.id));
+            }
+        }
         Ok(())
     }
 }
@@ -185,5 +265,27 @@ mod tests {
         assert!(matches!(ExtensionManifest::parse(newer), Err(ManifestError::UnsupportedApiVersion { .. })));
         let bad_cmd = "id='a'\nname='A'\nversion='1.0.0'\napi_version=1\n[[contributes.commands]]\nid='file.save'\ntitle='x'\n";
         assert!(matches!(ExtensionManifest::parse(bad_cmd), Err(ManifestError::Invalid(_))));
+    }
+
+    #[test]
+    fn native_manifest_is_validated() {
+        let parse = |body: &str| ExtensionManifest::parse(&format!("id='a'\nname='A'\nversion='1.0.0'\n{body}"));
+        let view = "[[contributes.sidebar_views]]\nid='a.chat'\ntitle='Chat'\n";
+
+        let ok = parse(&format!("api_version=2\nnative='my_plugin'\n{view}")).unwrap();
+        assert_eq!(ok.native.as_deref(), Some("my_plugin"));
+        assert_eq!(ok.contributes.sidebar_views[0].title, "Chat");
+
+        for bad in [
+            // 이전 에디터가 native 를 모르고 무시하지 않도록 API 버전 2 를 요구한다
+            "api_version=1\nnative='my_plugin'\n".to_string(),
+            "api_version=2\nnative='../evil'\n".to_string(),
+            "api_version=2\nnative='my_plugin.dll'\n".to_string(),
+            "api_version=2\nnative='my_plugin'\nmain='a.wasm'\n".to_string(),
+            format!("api_version=2\n{view}"),
+            "api_version=2\nnative='p'\n[[contributes.settings_tabs]]\nid='b.tab'\ntitle='x'\n".to_string(),
+        ] {
+            assert!(matches!(parse(&bad), Err(ManifestError::Invalid(_))), "{bad}");
+        }
     }
 }

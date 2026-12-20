@@ -39,6 +39,8 @@
 | 추가 11. 최초 실행 언어별 기본 고정폭 글꼴 자동 선택 | Phase 18 | mdx-core(config), mdx-app(fonts, app) |
 | 추가 12. 파일 탐색기 스크롤바 정렬 및 확장 관리 화면 이동 | Phase 19 | mdx-app(app, state, settings_ui, ext_ui) |
 | 추가 13. 파일·폴더 드래그 앤 드롭으로 열기 | Phase 20 | mdx-app(app, state) |
+| 추가 14. Rust 네이티브(DLL/SO) 플러그인 개발 방식 | Phase 21 | mdx-ext-api(native, ui, sdk), mdx-ext-host(native_runtime), mdx-app(ext_ui, native_ui) |
+| 추가 15. AI Agent 번들 플러그인 (우측 사이드바, 설정 탭, 공급자 관리) | Phase 22 | mdx-ai-agent, extensions/ai-agent, scripts/ |
 
 ---
 
@@ -74,8 +76,11 @@ mdx-app (동적 라이브러리: mdx_app.dll / libmdx_app.so + 테스트용 rlib
  ├─ mdx-print      A4 페이지 설정 · 페이지 분할 · PDF/프린터 출력
  ├─ mdx-git        git CLI 실행 · 출력 해석 (VS Code 이식)
  ├─ mdx-mcp        커맨드 → MCP 도구 변환 (+ 실행 파일 mdx-mcp: stdio 중계) (→ mdx-core)
- ├─ mdx-ext-api    확장 매니페스트 · 공개 API (확장 작성자가 의존하는 안정 API)
- └─ mdx-ext-host   확장 탐색 · 로드 · 기여 적용 (→ mdx-ext-api)
+ ├─ mdx-ext-api    확장 매니페스트 · 공개 API · 네이티브 플러그인 C ABI/SDK (확장 작성자가 의존하는 안정 API)
+ └─ mdx-ext-host   확장 탐색 · 로드 · 기여 적용 · WASM/네이티브 런타임 (→ mdx-ext-api)
+
+mdx-ai-agent (네이티브 플러그인: mdx_ai_agent.dll / libmdx_ai_agent.so) ── AI 공급자 통신 · 대화 · 화면 정의 (→ mdx-ext-api 만)
+   ▲  mdx-app 은 이 크레이트를 모른다. `extensions/ai-agent/` 폴더가 있으면 런타임에 로드하고, 없으면 관련 화면이 나타나지 않는다.
 ```
 
 ### 2.3 디렉터리 구조
@@ -86,11 +91,12 @@ MDX/
 ├─ Cargo.toml              워크스페이스 (공통 의존성 버전, 빌드 프로필 release/dist)
 ├─ .cargo/config.toml      Windows MSVC 정적 CRT 링크
 ├─ .gitattributes          *.sh=LF, *.bat=CRLF 강제
-├─ crates/                 크레이트 11개 (§2.2, Phase 12 에서 mdx-launcher 분리)
+├─ crates/                 크레이트 12개 (§2.2, Phase 12 에서 mdx-launcher 분리, Phase 22 에서 mdx-ai-agent 추가)
+├─ examples/native-plugin/ 네이티브 플러그인 예제 (Rust cdylib, 배포판에는 넣지 않음)
 ├─ assets/themes/          내장 테마 (light.toml, dark.toml) — mdx-core 에 include_str! 로 포함
 ├─ assets/syntaxes/        내장 추가 문법 정의 (.sublime-syntax: TypeScript, TOML, Kotlin, Dockerfile, PowerShell, INI, SQL)
 ├─ assets/i18n/            한국어/영어 UI 문자열 리소스 (ko.toml, en.toml)
-├─ extensions/             기본 제공 확장 (예제: example-hello, example-wasm-wordcount) — 배포판에 그대로 복사
+├─ extensions/             기본 제공 확장 (예제: example-hello, example-wasm-wordcount, 번들: ai-agent) — 배포판에 복사하고 ai-agent 에는 빌드한 DLL/SO 를 함께 넣음
 ├─ scripts/                dist.bat (Windows), dist.sh (Linux), gen_notices.ps1
 └─ dist/                   배포판 산출물 (mdx(.exe) + mdx_app.dll/libmdx_app.so + mdx-mcp(.exe) 동일 경로 배치, git 무시)
 ```
@@ -123,7 +129,8 @@ MDX/
 | 인쇄 | 공통 A4 페이지 분할 → PDF(krilla 등) / Windows GDI / Linux CUPS (D-04) | |
 | git | 시스템 git CLI 호출 (VS Code 와 동일 방식) (D-08) | |
 | MCP | 에디터 로컬 IPC + `mdx-mcp` stdio 중계, 공식 Rust SDK(rmcp)는 중계 쪽에만 (D-09) | |
-| 확장 | 선언형(extension.toml) + 코드형(WASM, wasmi) (D-10) | |
+| 확장 | 선언형(extension.toml) + 코드형(WASM, wasmi) (D-10) + 네이티브(Rust DLL/SO, C ABI + JSON) | 네이티브는 샌드박스가 없으므로 사용자 설치본은 설정에서 승인해야 로드 (21.4) |
+| AI 통신 | ureq(동기 HTTP) + TLS: Windows Schannel, Linux rustls | 플러그인 DLL/SO 안에만 포함되어 본체 의존성은 늘지 않음 (22.2) |
 | 설정/매니페스트 | TOML (toml 크레이트), 별도 OS 뷰포트 창(`show_viewport_immediate`) + 기본 글꼴 설정 (D-18) | |
 | 실행 경량화/스플래시 | 초경량 런처(`mdx`) + 동일 경로 `cdylib`(`mdx_app.dll` / `libmdx_app.so`) 명시적 동적 로드 + 네이티브 스플래시 (D-17) | |
 | Windows 파일 연결 | `HKCU\Software\Classes` ProgId/`RegisteredApplications` 등록 + `SHChangeNotify` / 공식 기본 앱 안내 (D-19) | 관리자 권한 불필요 |
@@ -349,6 +356,22 @@ MDX/
   - 작업 영역은 하나뿐이므로 폴더가 여러 개면 첫 번째만 열고 나머지는 건너뛰었다고 알림 — 작업자 해석, HISTORY.md 참고
   - Windows, Linux X11 지원. Linux Wayland 세션은 winit 0.30 이 파일 드롭을 지원하지 않아 제외
 
+### Phase 21 — Rust 네이티브(DLL/SO) 플러그인
+- [x] 21.1 공개 API (`mdx-ext-api`): 매니페스트 `native` 항목(플랫폼별 파일 이름 자동 결정)·커맨드 인자 스키마·화면 기여(`sidebar_views`, `settings_tabs`) 추가, 확장 API 버전 2. 플러그인과 본체 사이의 고정 C ABI(`mdx_plugin_init`, JSON 메시지)와 안전한 Rust SDK(`NativePlugin` 트레이트, `export_native_plugin!`)
+  - 본체와 플러그인이 egui 나 Rust ABI 를 공유하지 않으므로 서로 다른 컴파일러 버전으로 빌드해도 동작
+- [x] 21.2 네이티브 런타임 (`mdx-ext-host`): DLL/SO 로드, ABI 버전 확인, 패닉 격리, 로드 실패 시 해당 확장만 건너뛰고 오류로 보고
+- [x] 21.3 선언형 화면: 플러그인이 위젯 구성을 데이터로 넘기면 본체가 egui 로 그리고 입력 이벤트를 돌려줌. 우측 사이드바(`view.toggleRightSidebar`)와 설정 창 탭에 연결하며, 기여가 없으면 사이드바·탭·버튼을 표시하지 않음
+- [x] 21.4 커맨드·MCP 노출은 WASM 확장과 같은 경로 사용, 사용자 폴더의 네이티브 플러그인은 설정에서 승인한 경우에만 로드
+- [x] 21.5 예제 플러그인(`examples/native-plugin`)과 개발 가이드(`docs/EXTENSIONS.md`)
+
+### Phase 22 — AI Agent 플러그인 (번들)
+- [ ] 22.1 공급자 관리: OpenCode, OpenAI API, Claude Platform, Ollama, LM Studio 를 여러 개 등록·수정·삭제하고 목록으로 표시. 이름, API 서버 주소, API 키 입력. API 키는 화면에 다시 표시하지 않고 Windows 는 DPAPI, Linux 는 사용자 전용 권한 파일로 보관
+- [ ] 22.2 통신: Chat Completions / Responses / Claude Messages 3가지 요청 방식의 스트리밍, 모델 목록 조회, 추론 수준, 중지, 오류 안내
+- [ ] 22.3 우측 사이드바: 대화 내용, 프롬프트 입력창, 공급자·모델·추론 수준 선택, 요청/중지, 새 대화, 현재 문서 첨부
+- [ ] 22.4 에이전트 동작: 모델이 에디터 커맨드를 도구로 호출. 조회는 바로 실행하고 문서·파일을 바꾸는 작업은 사이드바에서 사용자가 승인한 뒤 실행
+- [ ] 22.5 설정 창 「AI Agent」 탭과 MCP 커맨드(질문, 대화 조회, 중지, 새 대화, 공급자 목록)
+- [ ] 22.6 배포 스크립트(bat, sh)에 번들 추가, `extensions/ai-agent` 폴더를 지워도 나머지 기능이 정상 동작하는지 확인
+
 ---
 
 ## 4. VS Code git 기능 벤치마킹 매핑표
@@ -394,6 +417,8 @@ VS Code 저장소 전체 클론은 하지 않고, 필요한 파일을 웹(raw.gi
 | 수직 편집 시 반복 단일 편집으로 인한 실행 취소 폭증·대용량 지연 | 메모리/응답성 저하 | 열 단위 범위를 하나의 편집 트랜잭션으로 묶고 변경 행만 다시 그리거나 강조 재계산하며 실행 취소 예산을 공유 (18.1) |
 | 미저장 문서 복원본의 권한 오류·불완전 쓰기·중복 복원 | 사용자 내용 손실 또는 오래된 내용 재표시 | 임시 파일 작성 후 원자적 교체, 복원본별 고유 ID/무결성 메타데이터, 실패 시 명시적 경고와 기존 파일 보존 (18.3) |
 | 실행 때마다 최초 실행 글꼴을 자동 적용 | 사용자 지정 글꼴이 덮어써짐 | 최초 실행 여부와 기존 `font_family` 명시 설정을 모두 확인하고 이후 실행에서는 자동 선택을 건너뜀 (18.4) |
+| 네이티브 플러그인은 본체와 같은 권한으로 실행됨 (샌드박스 없음) | 악성·결함 플러그인이 본체를 손상 | 사용자 설치본은 승인 후 로드, 패닉 격리, 로드 실패 격리. 격리가 필요한 확장은 WASM 사용을 안내 (21.2, 21.4) |
+| AI 모델의 출력은 신뢰할 수 없음 (문서 내용에 숨은 지시 포함) | 의도하지 않은 파일 변경·전송 | 모델이 쓸 수 있는 커맨드를 고정 목록으로 제한하고 변경 작업은 매번 사용자 승인 (22.4) |
 | Windows 10/11 의 `.md` `UserChoice` 레지스트리 해시 보호 | 레지스트리 직접 수정만으로 기본 앱 강제 전환 불가 | 표준 `HKCU\Software\Classes` + `RegisteredApplications` 등록 후 `SHOpenWithDialog` / `ms-settings:defaultapps` 공식 절차로 사용자 확정 유도 (14.1, 14.2) |
 | 소스 확장자 등록이 기존 실행 연결을 가림 (`.bat`, `.sh`, `.py` 등) | 더블클릭 시 실행 대신 편집기가 열림 | OS 가 직접 실행하는 확장자는 제외하고, 그 밖에는 `HKCU` 만 보지 말고 시스템 연결까지 확인해 연결이 있으면 후보로만 등록 (17.4) |
 

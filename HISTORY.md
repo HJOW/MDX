@@ -18,6 +18,56 @@
 
 ---
 
+## 2026-12-21 — Rust 네이티브(DLL/SO) 플러그인 방식 추가 (Phase 21)
+
+### 작업 내용
+1. **공개 API (`mdx-ext-api`)**
+   - 매니페스트에 `native`(라이브러리 이름), `contributes.sidebar_views`, `contributes.settings_tabs`, 커맨드의 `description` / `kind` / `args_schema` 를 추가하고 확장 API 버전을 2로 올렸다. 버전 1 확장은 그대로 동작한다.
+   - `native.rs`: 고정 C ABI. 플러그인은 함수 2개(`mdx_plugin_abi_version`, `mdx_plugin_init`)만 내보내고 나머지는 JSON 메시지로 주고받는다. 메모리는 할당한 쪽이 해제한다.
+   - `sdk.rs`: `NativePlugin` 트레이트, `Host` / `HostHandle`, `export_native_plugin!`. `unsafe` 없이 플러그인을 만들 수 있고 패닉을 오류로 바꾼다.
+   - `ui.rs`: 선언형 화면(`View`, `Widget`, `UiEvent`). 모르는 위젯은 무시해 앞으로 추가해도 호환된다.
+2. **런타임 (`mdx-ext-host/native_runtime.rs`)**: Windows `LoadLibraryExW`(플러그인 폴더와 시스템 폴더에서만 의존 DLL 검색) / Linux `dlopen`. ABI 버전 확인, 실패 격리, 확장 예산 예약(파일 크기로 어림), 다시 불러올 때 실행 중인 플러그인 이어 쓰기.
+3. **본체 (`mdx-app`)**
+   - `native_ui.rs`: 위젯을 egui 로 그린다. Markdown 위젯은 문서 모드의 배치 엔진을 재사용하되, 신뢰할 수 없는 글일 수 있어 이미지는 불러오지 않는다.
+   - `ext_ui.rs`: 커맨드 등록(WASM 과 같은 경로 → 메뉴·팔레트·MCP 공용), 플러그인이 예약한 커맨드 실행, 화면 보관(상태가 바뀔 때만 다시 요청).
+   - 우측 사이드바와 `view.toggleRightSidebar`(`Ctrl+Alt+B`), 툴바 오른쪽 버튼, 설정 창의 확장 탭. 화면을 제공하는 확장이 없으면 모두 나타나지 않는다.
+   - 헤드리스 모드(`--headless-mcp`)에서도 플러그인 요청을 처리한다.
+4. **예제와 문서**: `examples/native-plugin`(워크스페이스 구성원, 로더 시험에도 사용), `docs/EXTENSIONS.md` 4장.
+
+### 함께 고친 것
+- `edit.findInFiles` 는 검색을 시작만 하고 결과를 돌려주지 않아 MCP 에서 쓸모가 없었다. `edit.getSearchResults` 를 추가했다. `edit.findInFiles` / `git.diff` / `git.log` 에는 화면을 열지 않는 `show: false` 인자를, `edit.getText` 결과에는 `totalLines` 를 추가했다.
+- 입력창(찾기, 사이드바 등)에서 `Ctrl+Z` / `Ctrl+Y` 를 누르면 문서까지 함께 되돌아가던 문제를 고쳤다.
+- WASM 확장의 범위 교체가 실행 취소 2번으로 기록되던 것을 1번으로 바꿨다.
+- 런처가 본체 라이브러리를 내리지 않고 종료한다(플러그인 스레드가 남아 있을 때 종료 중 비정상 종료 방지).
+
+### 작업자 판단 (요구사항 해석 — 다르면 알려 주세요)
+- **사용자 폴더의 네이티브 플러그인은 설정에서 체크해야 실행한다.** 샌드박스가 없기 때문이다. 배포판에 포함된 것은 바로 실행한다. 승인 목록은 `config.toml` 의 `approved_native_extensions`.
+- **화면은 egui 를 직접 쓰지 않고 데이터로 넘긴다.** egui 를 공유하면 컴파일러와 egui 버전이 정확히 같아야 하고, 어긋나면 원인을 알기 어려운 비정상 종료가 난다.
+- **라이브러리는 프로세스가 끝날 때까지 내리지 않는다.** 플러그인이 만든 스레드가 남아 있으면 비정상 종료하기 때문이다. 플러그인 파일을 바꾸려면 MDX 를 다시 실행해야 한다.
+
+### 변경 파일
+- 신규: `crates/mdx-ext-api/src/{native.rs,sdk.rs,ui.rs}`, `crates/mdx-ext-host/src/native_runtime.rs`, `crates/mdx-app/src/native_ui.rs`, `examples/native-plugin/`
+- 수정: `crates/mdx-ext-api/{Cargo.toml,src/lib.rs}`, `crates/mdx-ext-host/{Cargo.toml,src/lib.rs}`, `crates/mdx-core/src/{command.rs,config.rs}`, `crates/mdx-app/{Cargo.toml,src/{app.rs,ext_ui.rs,git_ui.rs,lib.rs,markdown_view.rs,platform.rs,settings_ui.rs,state.rs}}`, `crates/mdx-launcher/src/main.rs`, `Cargo.toml`, `Cargo.lock`, `assets/i18n/{ko.toml,en.toml}`
+- 문서: `docs/{EXTENSIONS.md,USER_GUIDE.md}`, `README.md`, `PLAN.md`, `HISTORY.md`
+
+### 검증
+- `cargo test --workspace`: 172개 통과, 실패 0 (간헐적으로 멈추는 기존 IPC 테스트 1개는 따로 실행). 새 시험은 실제 DLL 을 로드해 화면·커맨드·본체 기능 호출·작업 스레드 갱신·승인 전 미실행·끄기·손상된 파일 격리를 확인한다.
+- `cargo clippy --workspace --all-targets -- -D warnings`: Windows 와 Linux 타깃(`x86_64-unknown-linux-gnu`) 모두 경고 0.
+- 실제 Windows 창: 격리된 휴대용 사본에 예제 플러그인을 설치해 툴바 버튼과 우측 사이드바 표시, 한글 글꼴·어두운 테마 적용을 화면 캡처로 확인했다. (디버그 빌드 private 110MB)
+- AI Agent 작업물을 뺀 별도 사본에서 위 항목을 실행했다.
+
+### 확인하지 못한 것
+- **Linux 에서 SO 를 실제로 로드하는 동작**: 이 PC 의 WSL 이 자원 부족으로 시작되지 않아 타깃 clippy 만 확인했다. `cargo test --workspace` 를 Linux 에서 실행하면 같은 시험이 SO 로 동작한다(CI 포함).
+- 사이드바 버튼을 실제 마우스로 누르는 동작은 창에서 확인하지 않았다(시험에서는 이벤트를 직접 전달).
+
+### 인수인계 사항
+- 다음 작업은 **Phase 22 AI Agent 플러그인**이며 이 체계 위에 만든다.
+- ABI 구조체(`HostApi`, `PluginApi`, `AbiStr`, `AbiBuffer`)를 바꾸면 `NATIVE_ABI_VERSION` 을 올린다. 메시지나 위젯을 **추가**하는 것은 올리지 않아도 된다.
+- 플러그인이 예약한 커맨드는 확인 없이 실행한다. 동의를 받는 것은 플러그인의 책임이다.
+- 네이티브 플러그인 시험은 로드한 DLL 을 지울 수 없어 `target/` 안의 고정된 폴더를 다시 쓴다.
+
+---
+
 ## 2026-12-21 — 파일·폴더 드래그 앤 드롭으로 열기 (Phase 20.1)
 
 ### 작업 내용

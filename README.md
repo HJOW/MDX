@@ -20,7 +20,7 @@ Markdown (.md) 파일 뷰어 (인쇄 지원) 및 편집기 역할을 모두 수�
 - **내장 라이선스 고지**: `도움말 → 라이선스 및 써드파티 고지…` 메뉴에서 MDX Apache-2.0 전문과 실행 파일에 포함된 써드파티 고지를 확인·복사
 - **A4 인쇄 & PDF 내보내기**: 공용 페이지 분할, 흰 바탕 A4 인쇄 미리보기, `krilla` PDF 내보내기, Windows GDI / Linux CUPS 인쇄
 - **Git 연동 (VS Code 벤치마킹)**: 상태 감시, 나란히/인라인 Diff, 여백 변경 줄, 헝크·선택 줄 스테이징, 브랜치/원격/스태시, 병합 충돌 해결, 커밋/파일 기록 및 선택 버전 비교, Blame
-- **로컬 MCP & 확장 기능**: `mdx-mcp` stdio 중계(`--headless` 지원), 선언형 확장(`extension.toml`) + `wasmi` WASM 코드 확장 샌드박스(메모리·연료 제한)
+- **로컬 MCP & 확장 기능**: `mdx-mcp` stdio 중계(`--headless` 지원), 선언형 확장(`extension.toml`) + `wasmi` WASM 코드 확장 샌드박스(메모리·연료 제한) + Rust 네이티브 플러그인(DLL/SO, 우측 사이드바·설정 탭 화면 지원)
 
 ## 개발 및 검증
 
