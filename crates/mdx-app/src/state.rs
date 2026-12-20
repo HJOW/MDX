@@ -639,6 +639,42 @@ impl AppState {
         Ok(())
     }
 
+    /// 창에 드롭된 경로를 연다. 파일은 현재 창의 탭으로, 폴더는 작업 영역으로 연다. (20.1)
+    ///
+    /// 작업 영역은 하나뿐이므로 폴더가 여러 개면 첫 번째만 열고 나머지는 건너뛴다.
+    /// 열지 못했거나 건너뛴 항목은 알림으로 표시하고, 하나라도 열었으면 true 를 반환한다.
+    pub fn open_dropped_paths(&mut self, paths: &[PathBuf]) -> bool {
+        let (dirs, files): (Vec<&PathBuf>, Vec<&PathBuf>) = paths.iter().partition(|p| p.is_dir());
+        let mut opened = false;
+        let mut notices = Vec::new();
+
+        // 폴더를 먼저 열어 git 기준 폴더를 정한 뒤 파일 탭을 연다
+        if let Some((first, skipped)) = dirs.split_first() {
+            self.open_folder(first.to_path_buf());
+            opened = true;
+            if !skipped.is_empty() {
+                notices.push(self.i18n.format(
+                    "drop_folders_skipped",
+                    &[("path", &first.display().to_string()), ("count", &skipped.len().to_string())],
+                ));
+            }
+        }
+        // 일부 파일을 열지 못해도 나머지 파일은 계속 연다
+        for file in files {
+            match self.open_path(file) {
+                Ok(()) => opened = true,
+                Err(error) => notices.push(self.i18n.format(
+                    "drop_open_failed",
+                    &[("path", &file.display().to_string()), ("error", &error)],
+                )),
+            }
+        }
+        if !notices.is_empty() {
+            self.notify(notices.join(" | "));
+        }
+        opened
+    }
+
     /// 사용 가능한 메모 복원본을 문서 탭으로 로드한다. 읽을 수 없는 파일은 경고 목록으로 돌려준다.
     pub fn restore_memos(&mut self) -> Result<(usize, Vec<String>), String> {
         if !self.config.memo_enabled {
@@ -2028,6 +2064,52 @@ mod tests {
         let tab_uri = format!("mdx://tab/{}", s.tabs[0].id);
         let read_res = s.read_mcp_resource(&tab_uri).unwrap();
         assert!(read_res[0]["text"].as_str().unwrap().contains("world"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dropped_files_open_as_tabs_and_folder_opens_as_workspace() {
+        let mut s = AppState::new(false);
+        let dir = std::env::temp_dir().join(format!("mdx_app_drop_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (folder, other) = (dir.join("folder"), dir.join("other"));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let (a, b, missing) = (dir.join("a.txt"), dir.join("한글 문서.md"), dir.join("missing.txt"));
+        std::fs::write(&a, "a\n").unwrap();
+        std::fs::write(&b, "# b\n").unwrap();
+
+        // 편집 중인 탭은 그대로 두고 드롭한 파일마다 탭을 새로 연다 (작업 영역은 바꾸지 않음)
+        s.tabs[0].buffer.insert(0, "draft").unwrap();
+        assert!(s.open_dropped_paths(&[a.clone(), b.clone()]));
+        let titles: Vec<&str> = s.tabs[1..].iter().map(|t| t.title.as_str()).collect();
+        assert_eq!(titles, ["a.txt", "한글 문서.md"]);
+        assert_eq!(s.tabs[0].buffer.to_full_string().unwrap(), "draft");
+        assert_eq!(s.active_tab, 2);
+        assert!(s.workspace_root.is_none() && s.status_message.is_none());
+
+        // 이미 열린 파일을 드롭하면 탭을 늘리지 않고 해당 탭으로 전환한다
+        assert!(s.open_dropped_paths(std::slice::from_ref(&a)));
+        assert_eq!((s.tabs.len(), s.active_tab), (3, 1));
+
+        // 폴더는 작업 영역으로 열고 탭은 바꾸지 않는다
+        assert!(s.open_dropped_paths(std::slice::from_ref(&folder)));
+        assert_eq!(s.workspace_root.as_ref(), Some(&folder));
+        assert!(s.sidebar_open && s.sidebar_tab == SidebarTab::Files);
+        assert_eq!((s.tabs.len(), s.active_tab), (3, 1));
+        assert!(s.status_message.is_none());
+
+        // 폴더가 여러 개면 첫 번째만 열고, 실패한 파일이 있어도 나머지는 연다
+        assert!(s.open_dropped_paths(&[missing.clone(), other.clone(), b.clone(), folder.clone()]));
+        assert_eq!(s.workspace_root.as_ref(), Some(&other));
+        assert_eq!((s.tabs.len(), s.active_tab), (3, 2));
+        let message = s.status_message.take().unwrap().0;
+        assert!(message.contains("missing.txt") && message.contains(&other.display().to_string()), "{message}");
+
+        // 아무것도 열지 못하면 false 를 돌려주고 이유를 알린다
+        assert!(!s.open_dropped_paths(&[missing]));
+        assert!(s.status_message.is_some());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

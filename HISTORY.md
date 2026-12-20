@@ -18,6 +18,41 @@
 
 ---
 
+## 2026-12-21 — 파일·폴더 드래그 앤 드롭으로 열기 (Phase 20.1)
+
+### 작업 내용
+1. 파일 관리자에서 MDX 메인 창 안(위치 무관)으로 드롭한 항목을 바로 연다. 파일은 현재 창에 탭만 새로 열고, 폴더는 「폴더 열기」와 같이 작업 영역과 파일 탐색기를 연다.
+2. `AppState::open_dropped_paths` 가 기존 `open_path` / `open_folder` 를 재사용한다. 그래서 이미 열린 파일은 해당 탭으로 전환되고, 수정하지 않은 빈 새 탭 하나만 있으면 그 탭을 대체하며, `.md` 는 문서 모드로 열린다(파일 열기 대화상자와 같음).
+3. `MdxApp::handle_dropped_files` 가 매 프레임 egui 의 `raw.dropped_files` 를 읽어 처리하고, 하나라도 열었으면 파일 감시 목록을 갱신하고 창에 포커스를 준다(드롭 직후 바로 입력 가능).
+4. 열지 못한 항목은 나머지를 계속 연 뒤 상태 표시줄에 경로와 이유를 알린다. 한국어/영어 문자열 `drop_open_failed`, `drop_folders_skipped` 를 추가했다.
+
+### 작업자 판단 (요구사항 해석 — 다르면 알려 주세요)
+- 작업 영역은 하나뿐이므로 **폴더를 여러 개 드롭하면 첫 번째만 열고** 나머지는 건너뛰었다고 알린다.
+- 파일과 폴더를 함께 드롭하면 폴더를 먼저 열고 파일을 탭으로 연다.
+- 별도 설정 창에 드롭한 것은 무시한다(메인 창만 처리).
+
+### 변경 파일
+- 수정: `crates/mdx-app/src/{app.rs,state.rs}`, `assets/i18n/{ko.toml,en.toml}`
+- 수정: `README.md`, `docs/USER_GUIDE.md`, `PLAN.md`, `HISTORY.md`
+
+### 검증
+- `cargo test --workspace`: 간헐적으로 멈추는 기존 IPC 테스트 1개를 뺀 161개 통과, 실패 0 (새 테스트 `dropped_files_open_as_tabs_and_folder_opens_as_workspace` 포함). IPC 테스트는 따로 실행해 통과 확인.
+- `cargo clippy --workspace --all-targets -- -D warnings` 와 Linux 타깃(`x86_64-unknown-linux-gnu`) `mdx-app` clippy: 경고 0.
+- **실제 Windows 창**: 격리된 휴대용 사본(디버그 빌드)을 띄우고 시험용 스크립트로 다른 프로세스에서 OLE 드롭(`DoDragDrop`, `CF_HDROP`)을 보내 화면을 캡처했다. 파일 2개(한글·공백 이름 포함) → 탭 2개, 폴더 → 파일 탐색기 표시와 탭 유지, 이미 열린 파일 → 해당 탭 전환을 확인했다.
+- `git diff --check`: 오류 없음.
+
+### 확인하지 못한 것
+- Windows 탐색기에서 손으로 직접 끌어 놓는 동작(위 시험은 스크립트가 드래그 원본 역할을 했다). 드롭 직후 포커스 이동도 시험 중 MDX 가 이미 활성 창이어서 따로 확인하지 못했다.
+- Linux X11 실제 동작. winit 0.30.13 소스에 X11 드롭 처리가 있는 것과 Linux 타깃 clippy 통과만 확인했다.
+
+### 인수인계 사항
+- **Linux Wayland 세션에서는 동작하지 않는다**: winit 0.30.13 의 Wayland 백엔드에 파일 드롭 구현이 없다. 사용자 설명서에 XWayland 실행 방법을 안내했다. winit 이 지원하면 MDX 코드 변경 없이 동작할 것이다.
+- Windows 에서 MDX 를 관리자 권한으로 실행하면 일반 권한 탐색기에서의 드롭을 Windows 가 막는다(UIPI). 프로그램에서 우회하지 않는다.
+- MCP 는 기존 `file.open` / `file.openFolder` 의 `path` 인자로 같은 동작을 하므로 커맨드를 추가하지 않았다.
+- 이 문서에는 2026-12-14 「Phase 17.4~17.6」 기록부터 최초 기록까지가 뒤쪽에 한 번 더 중복되어 있다. 기존 기록을 수정하지 않는 규칙에 따라 그대로 두었다.
+
+---
+
 ## 2026-12-14 — 파일 탐색기 스크롤바 정렬 및 확장 관리 설정 이동 (Phase 19)
 
 ### 작업 내용

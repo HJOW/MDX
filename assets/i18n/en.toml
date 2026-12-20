@@ -123,6 +123,9 @@ assoc_pending_message = "Registered {language} files. Please confirm the default
 assoc_unregistered_message = "Removed the {language} file association."
 assoc_failed = "File association failed: {error}"
 
+drop_open_failed = "Failed to open ({path}): {error}"
+drop_folders_skipped = "Only one folder can be opened at a time. Opened {path} and skipped {count} more."
+
 lang_picker_title = "Select Programming Language"
 lang_picker_search_placeholder = "Search language name, ID, or extension... (Enter select, Esc close)"
 lang_picker_current = "Current"

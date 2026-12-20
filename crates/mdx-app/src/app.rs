@@ -451,6 +451,17 @@ impl MdxApp {
         }
     }
 
+    /// 메인 창에 드롭된 파일은 새 탭으로, 폴더는 작업 영역으로 연다. (20.1)
+    fn handle_dropped_files(&mut self, ctx: &egui::Context) {
+        let paths: Vec<PathBuf> =
+            ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
+        if !paths.is_empty() && self.state.open_dropped_paths(&paths) {
+            self.sync_watched_files();
+            // 드롭 직후에는 끌어 온 쪽 창에 포커스가 남아 있으므로 바로 편집할 수 있게 가져온다
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+    }
+
     /// 전역 키보드 단축키 처리 (부록 A + 사용자/확장 단축키 10.2)
     fn handle_global_shortcuts(&mut self, ctx: &egui::Context) {
         // 사용자 config.keybindings / 활성 확장 단축키 먼저 확인
@@ -576,6 +587,7 @@ impl eframe::App for MdxApp {
 
         self.poll_background_events(&ctx);
         self.state.expire_notification();
+        self.handle_dropped_files(&ctx);
 
         // 창 닫기 요청 시 저장되지 않은 탭 확인 (1.8)
         if ctx.input(|i| i.viewport().close_requested()) && !self.state.allow_close {

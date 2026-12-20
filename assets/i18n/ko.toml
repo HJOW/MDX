@@ -123,6 +123,9 @@ assoc_pending_message = "{language} 파일 연결을 등록했습니다. 기본 
 assoc_unregistered_message = "{language} 파일 연결 등록을 해제했습니다."
 assoc_failed = "파일 연결 처리 실패: {error}"
 
+drop_open_failed = "열기 실패 ({path}): {error}"
+drop_folders_skipped = "폴더는 한 번에 하나만 열 수 있습니다. {path} 폴더를 열고 나머지 {count}개는 건너뛰었습니다."
+
 lang_picker_title = "프로그래밍 언어 선택"
 lang_picker_search_placeholder = "언어 이름, ID 또는 확장자 검색… (Enter 선택, Esc 닫기)"
 lang_picker_current = "현재 언어"
