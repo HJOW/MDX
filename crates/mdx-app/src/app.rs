@@ -12,6 +12,7 @@ use mdx_core::encoding::{self, Charset};
 use mdx_core::ipc::{IpcEndpoint, IpcRequest, IpcResponse, IpcServer};
 use mdx_core::language::all_languages;
 use mdx_core::lines::LineEnding;
+use mdx_core::theme::ThemePreference;
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use serde_json::{Value, json};
 
@@ -171,6 +172,9 @@ impl MdxApp {
 
         let mut registry = build_command_registry();
         crate::ext_ui::reload_extensions(&mut state, Some(&mut registry));
+        // 확장이 기여한 커스텀 테마가 로드되었을 수 있으므로 첫 프레임 전에 한 번 더 적용한다 (23.2)
+        apply_egui_theme(&cc.egui_ctx, state.active_theme(), state.config.font_size);
+        state.theme_dirty = false;
         // 네이티브 플러그인의 작업 스레드가 화면 갱신을 요청하면 다음 프레임을 그린다 (21.3)
         let plugin_wakeup = cc.egui_ctx.clone();
         state.ext.waker.set_callback(move || plugin_wakeup.request_repaint());
@@ -685,6 +689,13 @@ impl eframe::App for MdxApp {
         // 8) 팝업/모달 창
         self.draw_modals(&ctx);
 
+        // 프레임 도중(보기 메뉴·별도 설정 창·커맨드 팔레트·확장 재로드 등) 테마가 바뀌었으면 즉시 스타일을 갱신한다
+        if self.state.theme_dirty {
+            apply_egui_theme(&ctx, self.state.active_theme(), self.state.config.font_size);
+            self.state.theme_dirty = false;
+            ctx.request_repaint();
+        }
+
         // `--measure-mem` 측정 모드 지원
         if let Some(limit_secs) = self.measure_secs {
             ctx.request_repaint_after(Duration::from_millis(50));
@@ -824,6 +835,41 @@ impl MdxApp {
                     cmd_to_run = Some((ids::VIEW_TOGGLE_THEME, json!({})));
                     ui.close();
                 }
+                ui.menu_button(i18n.get("menu_view_theme"), |ui| {
+                    let active_custom = self.state.active_custom_theme().map(|t| t.display_name.clone());
+                    // 내장 테마 3종 항목 표시
+                    for (pref, arg, label_key) in [
+                        (ThemePreference::System, "system", "theme_system"),
+                        (ThemePreference::Light, "light", "theme_light"),
+                        (ThemePreference::Dark, "dark", "theme_dark"),
+                    ] {
+                        let is_active = active_custom.is_none() && self.state.config.theme == pref;
+                        let mark = if is_active { "✓ " } else { "   " };
+                        if ui.button(format!("{mark}{}", i18n.get(label_key))).clicked() {
+                            cmd_to_run = Some((ids::VIEW_SET_THEME, json!({ "theme": arg })));
+                            ui.close();
+                        }
+                    }
+                    if !self.state.ext.custom_themes.is_empty() {
+                        ui.separator();
+                        let ext_names: Vec<String> = self
+                            .state
+                            .ext
+                            .custom_themes
+                            .iter()
+                            .map(|t| t.display_name.clone())
+                            .collect();
+                        // 활성 확장이 제공하는 커스텀 테마(베이지, 빨강 등) 표시
+                        for display in ext_names {
+                            let is_active = active_custom.as_deref() == Some(display.as_str());
+                            let mark = if is_active { "✓ " } else { "   " };
+                            if ui.button(format!("{mark}{display}")).clicked() {
+                                cmd_to_run = Some((ids::VIEW_SET_THEME, json!({ "theme": display })));
+                                ui.close();
+                            }
+                        }
+                    }
+                });
                 if ui.button(i18n.get("cmd_view_set_language")).clicked() {
                     cmd_to_run = Some((ids::VIEW_SET_LANGUAGE, json!({})));
                     ui.close();

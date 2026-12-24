@@ -17,6 +17,7 @@ wasmi.workspace = true
 wat.workspace = true
 # 네이티브 로더 시험용 DLL/SO 를 함께 빌드한다 (링크하지 않음)
 mdx-example-native = { path = "../../examples/native-plugin" }
+mdx-example-themes = { path = "../../examples/native-themes" }
 
 [lints]
 workspace = true

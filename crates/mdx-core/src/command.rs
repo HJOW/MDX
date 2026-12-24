@@ -249,6 +249,10 @@ pub mod ids {
     // ── 보기 ──
     /// 밝은/어두운 테마 전환
     pub const VIEW_TOGGLE_THEME: &str = "view.toggleTheme";
+    /// 테마 지정 (`"system"`, `"light"`, `"dark"` 또는 확장 테마 ID/이름, Phase 23.2)
+    pub const VIEW_SET_THEME: &str = "view.setTheme";
+    /// 선택 가능한 테마 목록과 현재 활성 테마 조회 (Phase 23.2)
+    pub const VIEW_LIST_THEMES: &str = "view.listThemes";
     /// 언어(문법 강조) 수동 지정
     pub const VIEW_SET_LANGUAGE: &str = "view.setLanguage";
     /// 사이드바 표시/숨기기

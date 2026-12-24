@@ -72,7 +72,8 @@ key = "Ctrl+Alt+M"
 
 - 예제 선언형 확장: [extensions/example-hello/extension.toml](../extensions/example-hello/extension.toml)
 - 예제 WASM 확장: [extensions/example-wasm-wordcount/](../extensions/example-wasm-wordcount/extension.toml)
-- 예제 네이티브 플러그인: 저장소의 `examples/native-plugin/` (배포판에는 들어 있지 않음)
+- 예제 네이티브 테마 플러그인 (베이지·빨강 테마): 저장소의 `examples/native-themes/` (배포판 `extensions/example-themes/` 에 함께 번들됨)
+- 예제 네이티브 화면·스레드 플러그인: 저장소의 `examples/native-plugin/` (배포판에는 들어 있지 않음)
 
 ---
 
@@ -103,7 +104,7 @@ WASM 모듈은 `"memory"` 선형 메모리를 내보내야 하며(`(memory (expo
 
 ## 4. 네이티브 플러그인 (Rust DLL / SO)
 
-Rust 로 만든 동적 라이브러리(Windows `.dll`, Linux `.so`)를 MDX 가 실행 중에 로드합니다. 커맨드 외에 우측 사이드바와 설정 탭 화면을 만들 수 있고, 스레드·파일·네트워크를 자유롭게 씁니다.
+Rust 로 만든 동적 라이브러리(Windows `.dll`, Linux `.so`)를 MDX 가 실행 중에 로드합니다. 커맨드 외에 Rust 코드 기반 커스텀 테마 제공(`NativePlugin::themes`), 우측 사이드바와 설정 탭 화면을 만들 수 있고, 스레드·파일·네트워크를 자유롭게 씁니다.
 
 ### 4.1 만들기
 
@@ -193,11 +194,13 @@ title = "내 플러그인"
 - **`Host` 와 `HostHandle`**: `Host` 는 MDX 가 플러그인을 부르는 동안 그 스레드에서만 쓸 수 있습니다(다른 스레드로 옮기면 컴파일되지 않음). 작업 스레드에는 `host.handle()` 을 넘기세요.
 - **에디터 커맨드 실행**: `host.request_command(번호, "커맨드 ID", 인자)` 로 예약하면 지금 호출이 끝난 뒤 실행되고 결과가 `command_result()` 로 옵니다. MDX 가 추가로 확인하지 않으므로, 문서나 파일을 바꾸는 커맨드는 플러그인이 먼저 사용자의 동의를 받아야 합니다.
 - **화면**: 플러그인은 위젯 목록만 돌려주고 MDX 가 그립니다. 테마·글꼴·한글 입력이 그대로 적용되고, 플러그인에 GUI 라이브러리를 넣지 않아 파일이 작습니다. 위젯: `Label`, `Markdown`, `Button`, `TextInput`, `Select`, `Checkbox`, `Row`, `Group`, `Collapsible`, `Separator`, `Space`.
+- **커스텀 테마 제공**: `NativePlugin::themes(&mut self) -> Vec<mdx_ext_api::theme::ThemeDefinition>` 을 구현하면 외부 TOML 파일 없이 Rust 코드에서 직접 정의한 테마를 본체에 등록할 수 있습니다. 등록된 테마는 `보기 → 테마`, `보기 → 설정 → 일반`, `view.setTheme`, `host.set_theme(...)` 에서 바로 선택할 수 있습니다 (`examples/native-themes/` 참고).
 - **저장 위치**: `InitContext::data_dir` (`<설정 폴더>/extension-data/<확장 ID>/`) 를 쓰세요. 폴더는 필요할 때 직접 만듭니다.
 
 | `Host` 함수 | 설명 |
 |---|---|
 | `notify(글)` | 상태 표시줄 알림 |
+| `set_theme(이름)` | 활성 테마를 내장 테마(`"system"`, `"light"`, `"dark"`) 또는 확장 테마(ID·이름)로 즉시 전환 |
 | `active_document(최대 크기)` | 활성 문서의 제목·경로·언어와, 요청한 경우 전체 글자·선택 영역 |
 | `workspace_folder()` | 열린 작업 폴더 경로 |
 | `replace_range(시작, 끝, 글)` | 활성 문서의 바이트 범위 교체 (실행 취소 1번으로 되돌림) |

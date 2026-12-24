@@ -18,6 +18,49 @@
 
 ---
 
+## 2026-12-24 — 베이지·빨강 추가 테마 네이티브 플러그인 예제 및 배포판 번들 (Phase 23)
+
+### 작업 내용
+1. **네이티브 플러그인 테마 기여 및 전환 API (`mdx-ext-api`, `mdx-core`, `mdx-ext-host`, `23.1`)**:
+   - `mdx_ext_api::theme` 모듈(`ThemeDefinition`, `ThemeKind`, `UiColors`, `SyntaxColors`, TOML/JSON 직렬화 보조 함수)을 신설해 네이티브 플러그인이 외부 TOML 파일 없이 Rust 코드로 직접 커스텀 테마를 정의할 수 있도록 했다.
+   - 기존 고정 C ABI(`NATIVE_ABI_VERSION = 1`)를 깨지 않고 JSON 메시지(`plugin_methods::THEMES` = `"theme.list"`, `host_methods::EDITOR_SET_THEME` = `"editor.setTheme"`)를 추가했으며, `NativePlugin::themes()` 기본 메서드와 `Host::set_theme()` 를 SDK 에 노출했다. 이전 메시지만 아는 구버전 플러그인은 빈 테마 목록으로 처리해 하위 호환된다.
+   - `mdx_core::theme::Theme` 에 선택적 `id: Option<String>` 를 추가하고, `mdx-ext-host` 에서 선언형 테마와 네이티브 플러그인 코드 테마를 `ContributedTheme` 으로 통합 수집·색상 검증하도록 확장했다.
+2. **본체 테마 선택·시각 스타일 보강 (`mdx-core::command`, `mdx-app`, `23.2`)**:
+   - `view.setTheme` (`"system"`, `"light"`, `"dark"` 또는 확장 테마 고유 ID·이름·표시 이름 지정)과 `view.listThemes` (현재 활성 테마 및 내장·확장 테마 목록 조회) 내장 커맨드를 등록해 메뉴·커맨드 팔레트·로컬 MCP 에서 동일하게 사용할 수 있게 했다.
+   - 상단 메뉴바에 `보기 → 테마` 하위 메뉴(내장 3종 + 활성 확장 테마 선택 및 `✓` 표시)를 추가하고, `보기 → 설정 → 일반` 탭의 테마 라벨을 한·영 다국어 리소스(`ko`/`en`)와 연동했다.
+   - 확장 커스텀 테마 사용 중 `view.toggleTheme` 을 실행하면 `custom_theme` 을 해제하고 반대 밝기의 내장 테마로 전환되도록 보정했으며, 프레임 도중(설정 창·메뉴·팔레트·확장 재로드 등) `theme_dirty` 가 설정되면 즉시 `apply_egui_theme` 와 `request_repaint` 를 수행하도록 했다.
+   - `apply_egui_theme` 에서 비활성·호버·활성·열림 위젯 배경과 테두리 색상까지 테마 팔레트(`tab_inactive_background`, `status_bar_background`, `selection`, `accent`, `border`)를 따르도록 보강해 베이지·빨강 같은 유채색 테마가 편집기·탭·설정 창 전체에 자연스럽게 적용되게 했다.
+   - `설정 → 확장 기능` 의 기여 요약에서 매니페스트 정적 배열뿐 아니라 런타임에 네이티브 플러그인이 코드로 등록한 테마 개수도 반영되도록 수정했다.
+3. **베이지·빨강 테마 네이티브 플러그인 예제 (`examples/native-themes`, `extensions/example-themes`, `23.3`)**:
+   - 테마 색상을 본체 크레이트(`mdx-core` / `mdx-app`)에 하드코딩하지 않고 `examples/native-themes` (`mdx-example-themes`, 산출물 `mdx_example_themes.dll` / `libmdx_example_themes.so`) 예제 크레이트로 분리해 구현했다.
+   - **베이지**(`id = "beige"`, `name = "베이지"`, `Light` 계열 — 따뜻한 미색 배경 `#FBF6EC` 과 갈색·청록 문법 강조)와 **빨강**(`id = "red"`, `name = "빨강"`, `Dark` 계열 — 깊이 있는 크림슨·버건디 배경 `#340C12` 과 산호·크림 문법 강조) 2종 테마를 `NativePlugin::themes()` 로 등록하고, 즉시 적용 및 조회 커맨드(`mdx.example-themes.applyBeige`, `applyRed`, `list`)를 함께 제공한다.
+   - `Cargo.toml` 의 `members` 와 `default-members` 에 포함해 `cargo build` 만 실행해도 본체와 함께 빌드되고 개발 실행(`target/debug/mdx`) 폴백 경로에서도 자동 로드되도록 연결했다.
+4. **배포판 번들링 및 문서화 (`scripts/dist.bat`, `scripts/dist.sh`, 문서, `23.4`)**:
+   - `scripts/dist.bat`(Windows x64/ARM64)와 `scripts/dist.sh`(Linux x86-64 / Linux ARM64 → Windows ARM64)에서 `-p mdx-example-themes` 를 함께 빌드해 `extensions/example-themes/` 폴더에 DLL/SO 를 복사하도록 구성했다. 번들 확장이므로 배포판 실행 시 별도 사용자 승인 없이 즉시 테마를 쓸 수 있고, 폴더를 삭제하거나 설정에서 끄면 내장 테마로 안전하게 폴백한다.
+   - `README.md`, `docs/EXTENSIONS.md`, `docs/USER_GUIDE.md`, `docs/MCP_SETUP.md` 에 네이티브 테마 플러그인 API 와 번들 예제 안내를 추가했다.
+
+### 변경 파일
+- 신규: `crates/mdx-ext-api/src/theme.rs`, `examples/native-themes/{Cargo.toml,extension.toml,src/lib.rs}`, `extensions/example-themes/extension.toml`
+- 수정: `Cargo.toml`, `Cargo.lock`, `crates/mdx-core/src/{command.rs,theme.rs}`, `crates/mdx-ext-api/src/{lib.rs,native.rs,sdk.rs}`, `crates/mdx-ext-host/{Cargo.toml,src/{lib.rs,native_runtime.rs}}`, `crates/mdx-app/{Cargo.toml,src/{app.rs,ext_ui.rs,fonts.rs,settings_ui.rs,state.rs}}`, `assets/i18n/{ko.toml,en.toml}`, `scripts/{dist.bat,dist.sh}`
+- 문서: `README.md`, `docs/{EXTENSIONS.md,MCP_SETUP.md,USER_GUIDE.md}`, `PLAN.md`, `HISTORY.md`
+
+### 검증
+- `cargo test --workspace`: 전체 단위·통합·문서 테스트 통과, 실패 0 (`bundled_native_theme_plugin_registers_beige_and_red_and_falls_back_when_removed`, `converts_and_validates_native_plugin_theme_definitions`, `beige_and_red_themes_have_valid_hex_colors_and_manifests_match`, `all_english_keys_match_korean_keys`, IPC 단독 테스트 포함).
+- `cargo clippy --workspace --all-targets -- -D warnings`: 경고 0.
+- `cargo clippy --workspace --exclude mdx-ai-agent --lib --bins --target x86_64-unknown-linux-gnu -- -D warnings`: Linux 타깃(`mdx-example-themes` 포함) 경고 0.
+- `scripts\dist.bat x64` 및 `scripts\dist.bat arm64`: `dist\mdx-0.1.0-windows-x86_64.zip` (`mdx_example_themes.dll` 496,640 B 번들 포함), `dist\mdx-0.1.0-windows-arm64.zip` (`mdx_example_themes.dll` 448,512 B 번들 포함) 생성 확인.
+- 배포판 휴대용 종단간 검증: 압축 해제 후 `mdx-mcp.exe --headless` 로 베이지·빨강 테마 전환 및 5개 테마 목록 조회 확인, 빨강 테마 적용 상태에서 `mdx.exe --measure-mem` 정상 기동·종료 확인(`renderer=glow`, `private_mb=108.54`, `working_set_mb=110.66`, 512MB 이내), `extensions/example-themes` 폴더 삭제 시 내장 테마 자동 폴백 및 정상 실행 확인.
+- `git diff --check` 및 `dist.bat`(CRLF) / `dist.sh`(LF) 줄바꿈 보존 확인: 오류 없음.
+
+### 확인하지 못한 것
+- **Linux 실제 빌드·실행**: 이 PC 의 WSL 디스크 마운트 오류(`ERROR_PATH_NOT_FOUND`)로 WSL 을 기동할 수 없어 `scripts/dist.sh` 실제 실행은 하지 못했고, Linux 타깃(`x86_64-unknown-linux-gnu`) `clippy` 통과와 LF 줄바꿈 보존을 확인했다.
+
+### 인수인계 사항
+- `examples/native-themes/extension.toml` 과 `extensions/example-themes/extension.toml` 은 동일한 매니페스트 사본을 유지해야 하며, `examples/native-themes` 의 단위 테스트가 두 파일의 일치를 검증한다.
+- 네이티브 플러그인 ABI 버전(`NATIVE_ABI_VERSION = 1`)은 유지되었고 JSON 메시지만 추가되었으므로 기존에 빌드된 네이티브 플러그인과도 호환된다.
+
+---
+
 ## 2026-12-21 — AI Agent 번들 플러그인 (Phase 22)
 
 ### 작업 내용

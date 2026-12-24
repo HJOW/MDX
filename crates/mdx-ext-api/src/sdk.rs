@@ -32,6 +32,7 @@ use serde_json::{Value, json};
 use crate::native::{
     AbiBuffer, AbiStr, HostApi, NATIVE_ABI_VERSION, PluginApi, STATUS_ERROR, STATUS_OK, host_methods, plugin_methods,
 };
+use crate::theme::ThemeDefinition;
 use crate::ui::{RenderContext, UiEvent, View};
 
 /// 플러그인 초기화 정보
@@ -198,6 +199,11 @@ impl Host {
     pub fn write_clipboard(&self, text: &str) -> Result<(), String> {
         self.call(host_methods::CLIPBOARD_WRITE, &json!({ "text": text })).map(|_| ())
     }
+
+    /// 에디터의 현재 테마를 지정한 이름·ID(`"system"`, `"light"`, `"dark"` 또는 확장 테마 ID/이름)로 즉시 전환한다.
+    pub fn set_theme(&self, theme: &str) -> Result<Value, String> {
+        self.call(host_methods::EDITOR_SET_THEME, &json!({ "theme": theme }))
+    }
 }
 
 /// 네이티브 플러그인이 구현하는 트레이트. 모든 함수는 본체의 UI 스레드에서 불리므로 오래 걸리는 일은 스레드로 옮긴다.
@@ -209,6 +215,13 @@ pub trait NativePlugin: Send + Sized + 'static {
     ///
     /// 아직 초기화 중이므로 `host` 에서는 [`Host::handle`] 만 쓸 수 있다.
     fn new(init: InitContext, host: &Host) -> Result<Self, String>;
+
+    /// 플러그인이 Rust 코드로 제공하는 커스텀 테마 목록을 돌려준다 (Phase 23.1).
+    ///
+    /// 플러그인이 로드될 때 호출되며, 반환된 테마들은 설정 창·보기 메뉴·`view.setTheme` 커맨드에서 선택할 수 있다.
+    fn themes(&mut self) -> Vec<ThemeDefinition> {
+        Vec::new()
+    }
 
     /// 매니페스트에 선언한 커맨드를 실행한다. (메뉴·팔레트·단축키·MCP 공용)
     fn execute_command(&mut self, _host: &Host, id: &str, _args: Value) -> Result<Value, String> {
@@ -289,6 +302,7 @@ fn dispatch<P: NativePlugin>(instance: &mut Instance<P>, method: &str, params: &
             plugin.command_result(host, parse(params)?);
             Ok("null".into())
         }
+        plugin_methods::THEMES => serde_json::to_string(&plugin.themes()).map_err(|e| e.to_string()),
         // 더 새로운 본체가 보낸 모르는 메시지는 오류로 알리고 무시한다
         _ => Err(format!("지원하지 않는 메시지: {method}")),
     }

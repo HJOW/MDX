@@ -53,6 +53,7 @@ case "$TARGET" in
         EXE=""
         APP_LIB="libmdx_app.so"
         AI_LIB="libmdx_ai_agent.so"
+        THEMES_LIB="libmdx_example_themes.so"
         BUILD=(cargo build)
         ;;
     windows-arm64)
@@ -64,6 +65,7 @@ case "$TARGET" in
         EXE=".exe"
         APP_LIB="mdx_app.dll"
         AI_LIB="mdx_ai_agent.dll"
+        THEMES_LIB="mdx_example_themes.dll"
         BUILD=(cargo xwin build)
         ;;
     *)
@@ -80,7 +82,7 @@ fi
 
 # --- 빌드 (실행 파일 mdx, mdx-mcp + 주 구현 동적 라이브러리 + 번들 플러그인) ---
 echo "[빌드] $TRIPLE / profile dist"
-"${BUILD[@]}" --profile dist --target "$TRIPLE" -p mdx-launcher -p mdx-app -p mdx-mcp -p mdx-ai-agent
+"${BUILD[@]}" --profile dist --target "$TRIPLE" -p mdx-launcher -p mdx-app -p mdx-mcp -p mdx-ai-agent -p mdx-example-themes
 
 # --- 버전 읽기: cargo pkgid 출력의 마지막 '#' 또는 '@' 뒤 ---
 VERSION="$(cargo pkgid -p mdx-launcher | sed -E 's/.*[#@]//')"
@@ -108,6 +110,8 @@ if [ -d extensions ]; then cp -R extensions "$STAGE/extensions"; fi
 # 번들 플러그인 라이브러리는 매니페스트와 같은 폴더에 둔다 (폴더를 지우면 해당 기능만 사라짐)
 [ -f "${OUT_DIR}/${AI_LIB}" ] || die "${OUT_DIR}/${AI_LIB} 를 찾을 수 없습니다."
 cp "${OUT_DIR}/${AI_LIB}" "$STAGE/extensions/ai-agent/"
+[ -f "${OUT_DIR}/${THEMES_LIB}" ] || die "${OUT_DIR}/${THEMES_LIB} 를 찾을 수 없습니다."
+cp "${OUT_DIR}/${THEMES_LIB}" "$STAGE/extensions/example-themes/"
 if [ -d docs ]; then cp -R docs "$STAGE/docs"; fi
 if [ "$TARGET" = "linux-x64" ] && [ -f assets/mdx.desktop ]; then cp assets/mdx.desktop "$STAGE/"; fi
 

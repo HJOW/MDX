@@ -6,9 +6,9 @@
 
 [workspace]
 resolver = "3"
-members = ["crates/*", "examples/native-plugin"]
+members = ["crates/*", "examples/native-plugin", "examples/native-themes"]
 # 번들 플러그인은 본체가 링크하지 않으므로 여기에 넣어 `cargo build` 만으로 함께 빌드되게 한다
-default-members = ["crates/mdx-launcher", "crates/mdx-app", "crates/mdx-ai-agent"]
+default-members = ["crates/mdx-launcher", "crates/mdx-app", "crates/mdx-ai-agent", "examples/native-themes"]
 
 [workspace.package]
 version = "0.1.0"

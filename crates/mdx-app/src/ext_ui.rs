@@ -11,14 +11,14 @@ use mdx_core::config::AppConfig;
 use mdx_core::i18n::UiLanguage;
 use mdx_core::language;
 use mdx_core::memory::{BudgetKind, BudgetTracker};
-use mdx_core::theme::{Theme, ThemeKind};
+use mdx_core::theme::ThemeKind;
 use mdx_ext_api::native::host_methods;
 use mdx_ext_api::sdk::{ActiveDocument, CommandInfo, CommandResult};
 use mdx_ext_api::ui::{RenderContext, View};
 use mdx_ext_api::{CommandContribution, ContributedCommandKind, KeybindingContribution};
 use mdx_ext_host::{
-    DiscoveredExtension, DiscoveryError, ExtensionHostBridge, ExtensionView, HostWaker, LoadedNativePlugin,
-    LoadedWasmModule, NativeHostBridge, NativeLoadOptions, discover_all, load_contributions,
+    ContributedTheme, DiscoveredExtension, DiscoveryError, ExtensionHostBridge, ExtensionView, HostWaker,
+    LoadedNativePlugin, LoadedWasmModule, NativeHostBridge, NativeLoadOptions, discover_all, load_contributions,
 };
 use serde_json::{Value, json};
 
@@ -52,8 +52,8 @@ pub struct ExtensionHostState {
     pub discovered: Vec<DiscoveredExtension>,
     /// 탐색·로드 중 발생한 오류
     pub errors: Vec<DiscoveryError>,
-    /// 확장이 기여한 커스텀 테마 (`(표시 이름, Theme)`)
-    pub custom_themes: Vec<(String, Theme)>,
+    /// 확장이 기여한 커스텀 테마 목록 (선언형 및 네이티브 플러그인 코드 기여 통합)
+    pub custom_themes: Vec<ContributedTheme>,
     /// 확장이 기여한 단축키
     pub ext_keybindings: Vec<KeybindingContribution>,
     /// 현재 `CommandRegistry` 에 등록된 WASM 확장 커맨드 ID 목록
@@ -397,6 +397,10 @@ impl NativeHostBridge for NativeBridge<'_> {
                 self.state.notify(message);
                 Ok(Value::Null)
             }
+            host_methods::EDITOR_SET_THEME => {
+                let target = text("theme")?;
+                self.state.set_theme_by_name(target)
+            }
             host_methods::COMMAND_LIST => {
                 serde_json::to_value(&self.state.ext.command_infos).map_err(|e| e.to_string())
             }
@@ -646,11 +650,18 @@ pub fn draw_extensions_settings(ui: &mut Ui, state: &mut AppState) -> bool {
                 let warning = RichText::new(state.i18n.get("ext_native_warning")).small();
                 ui.label(warning.color(Color32::from_rgb(235, 168, 52)));
             }
+            let runtime_themes = state
+                .ext
+                .custom_themes
+                .iter()
+                .filter(|t| t.extension_id == m.id)
+                .count();
+            let theme_count = runtime_themes.max(m.contributes.themes.len());
             let contrib = format!(
                 "언어 {}, 문법 {}, 테마 {}, 커맨드 {}, 단축키 {}",
                 m.contributes.languages.len(),
                 m.contributes.syntaxes.len(),
-                m.contributes.themes.len(),
+                theme_count,
                 m.contributes.commands.len(),
                 m.contributes.keybindings.len(),
             );
@@ -687,6 +698,7 @@ mod tests {
     #[test]
     fn loads_extensions_applies_declarative_and_executes_wasm_command() {
         let mut s = AppState::new(false);
+        s.config.disabled_extensions.clear();
         let mut reg = build_command_registry();
         reload_extensions(&mut s, Some(&mut reg));
 
@@ -700,6 +712,11 @@ mod tests {
         assert_eq!(res["ok"], true);
         assert_eq!(res["from"], "wasm");
         assert!(s.status_message.as_ref().is_some_and(|(m, _)| m.contains("WordCount")));
+
+        // 2-1) 개발 실행 폴백 경로에서도 번들 네이티브 테마 플러그인(베이지·빨강)이 자동 로드되는지 확인
+        assert!(s.ext.discovered.iter().any(|e| e.manifest.id == "mdx.example-themes"));
+        assert!(s.ext.custom_themes.iter().any(|t| t.theme.id.as_deref() == Some("beige")));
+        assert!(s.ext.custom_themes.iter().any(|t| t.theme.id.as_deref() == Some("red")));
 
         // 3) 비활성화 시 커맨드 등록 해제 확인
         s.config.disabled_extensions.push("mdx.example-wordcount".into());
@@ -829,5 +846,73 @@ mod tests {
         assert_eq!(buffer.to_full_string().unwrap(), "가X다\nabc");
         buffer.undo().unwrap();
         assert_eq!(buffer.to_full_string().unwrap(), "가나다\nabc");
+    }
+
+    /// 번들 네이티브 테마 플러그인(`mdx-example-themes`)이 베이지·빨강 테마를 등록하고 전환하며,
+    /// 비활성화하거나 폴더를 없애면 기본 테마로 안전하게 폴백하는지 검증한다 (Phase 23.4).
+    #[test]
+    fn bundled_native_theme_plugin_registers_beige_and_red_and_falls_back_when_removed() {
+        use mdx_core::command::ids;
+
+        let mut s = isolated_state("bundled-themes");
+        let dir = s.paths.bundled_extensions_dir.join("example-themes");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = mdx_ext_api::native::library_file_name("mdx_example_themes");
+        std::fs::copy(std::env::current_exe().unwrap().with_file_name(&file), dir.join(&file)).unwrap();
+        let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../extensions/example-themes/extension.toml");
+        std::fs::copy(manifest, dir.join("extension.toml")).unwrap();
+
+        let mut reg = build_command_registry();
+        reload_extensions(&mut s, Some(&mut reg));
+        assert!(s.ext.errors.is_empty(), "{:?}", s.ext.errors);
+
+        // 1) 번들 플러그인이므로 별도 승인 없이 베이지·빨강 2종 테마가 등록된다
+        assert_eq!(s.ext.custom_themes.len(), 2);
+        assert_eq!(s.ext.custom_themes[0].theme.id.as_deref(), Some("beige"));
+        assert_eq!(s.ext.custom_themes[0].theme.name, "베이지");
+        assert_eq!(s.ext.custom_themes[0].theme.kind, ThemeKind::Light);
+        assert_eq!(s.ext.custom_themes[1].theme.id.as_deref(), Some("red"));
+        assert_eq!(s.ext.custom_themes[1].theme.name, "빨강");
+        assert_eq!(s.ext.custom_themes[1].theme.kind, ThemeKind::Dark);
+
+        let listed = reg.execute(&mut s, "mdx.example-themes.list", json!({})).unwrap();
+        assert_eq!(listed["themes"].as_array().unwrap().len(), 2);
+
+        // 2) 플러그인 커맨드 및 내장 view.setTheme 으로 베이지·빨강 테마를 적용한다
+        let beige = reg.execute(&mut s, "mdx.example-themes.applyBeige", json!({})).unwrap();
+        assert_eq!(beige["id"], "beige");
+        assert_eq!(s.active_theme().name, "베이지");
+        assert_eq!(s.active_theme().kind, ThemeKind::Light);
+        assert!(s.status_message.as_ref().is_some_and(|(m, _)| m.contains("베이지")));
+
+        let ctx = egui::Context::default();
+        crate::fonts::apply_egui_theme(&ctx, s.active_theme(), s.config.font_size);
+
+        let red = reg.execute(&mut s, "mdx.example-themes.applyRed", json!({})).unwrap();
+        assert_eq!(red["id"], "red");
+        assert_eq!(s.active_theme().name, "빨강");
+        assert_eq!(s.active_theme().kind, ThemeKind::Dark);
+        crate::fonts::apply_egui_theme(&ctx, s.active_theme(), s.config.font_size);
+
+        // 한국어 이름("베이지")과 전체 테마 목록 조회도 정상 동작해야 한다
+        reg.execute(&mut s, ids::VIEW_SET_THEME, json!({ "theme": "베이지" })).unwrap();
+        assert_eq!(s.active_theme().name, "베이지");
+        let all_themes = reg.execute(&mut s, ids::VIEW_LIST_THEMES, json!({})).unwrap();
+        assert_eq!(all_themes["current"]["id"], "beige");
+        assert_eq!(all_themes["themes"].as_array().unwrap().len(), 5);
+
+        // 3) 확장 테마 사용 중 밝은/어두운 테마 전환(toggleTheme)을 실행하면 custom_theme 이 해제되고 반대 밝기 내장 테마가 된다
+        reg.execute(&mut s, ids::VIEW_TOGGLE_THEME, json!({})).unwrap();
+        assert!(s.config.custom_theme.is_none());
+        assert_eq!(s.active_theme().name, "MDX Dark");
+
+        // 4) 다시 빨강 테마를 고른 뒤 플러그인을 끄면 내장 테마로 안전하게 폴백한다
+        reg.execute(&mut s, ids::VIEW_SET_THEME, json!({ "theme": "red" })).unwrap();
+        assert_eq!(s.active_theme().name, "빨강");
+        s.config.disabled_extensions.push("mdx.example-themes".into());
+        reload_extensions(&mut s, Some(&mut reg));
+        assert!(s.ext.custom_themes.is_empty());
+        assert!(reg.get("mdx.example-themes.applyRed").is_none());
+        assert_eq!(s.active_theme().name, "MDX Dark");
     }
 }

@@ -18,7 +18,8 @@ use std::sync::Arc;
 
 use mdx_core::language::CustomLanguageInput;
 use mdx_core::memory::BudgetTracker;
-use mdx_core::theme::Theme;
+use mdx_core::theme::{Color, SyntaxColors, Theme, ThemeKind, UiColors};
+use mdx_ext_api::theme::{ThemeDefinition, ThemeKind as ApiThemeKind};
 use mdx_ext_api::{
     CommandContribution, ExtensionManifest, KeybindingContribution, MANIFEST_FILE_NAME, ManifestError, ViewContribution,
 };
@@ -66,15 +67,26 @@ pub struct ExtensionView {
     pub title: String,
 }
 
-/// 활성화된 확장에서 로드된 선언형 기여 + WASM 모듈 + 네이티브 플러그인 묶음 (`10.2`, `10.3`, `21.2`)
+/// 확장 기능(선언형 TOML 또는 네이티브 플러그인 코드)이 기여한 커스텀 테마 항목 (Phase 10.2, 23.1)
+#[derive(Clone, Debug)]
+pub struct ContributedTheme {
+    /// 테마를 제공한 확장 ID
+    pub extension_id: String,
+    /// 메뉴와 설정 창에 표시할 이름 (예: `"베이지 (네이티브 테마 예제)"`)
+    pub display_name: String,
+    /// 파싱·검증된 테마 데이터
+    pub theme: Theme,
+}
+
+/// 활성화된 확장에서 로드된 선언형 기여 + WASM 모듈 + 네이티브 플러그인 묶음 (`10.2`, `10.3`, `21.2`, `23.1`)
 #[derive(Default)]
 pub struct ActiveExtensionContributions {
     /// 동적 언어 등록 목록
     pub languages: Vec<CustomLanguageInput>,
     /// `(language_id, sublime_syntax_src)` 문법 정의 목록
     pub syntaxes: Vec<(String, String)>,
-    /// `(표시 이름, Theme)` 테마 목록
-    pub themes: Vec<(String, Theme)>,
+    /// 확장이 기여한 커스텀 테마 목록
+    pub themes: Vec<ContributedTheme>,
     /// `(key_chord, command_id)` 단축키 목록
     pub keybindings: Vec<KeybindingContribution>,
     /// `(extension_id, 커맨드 기여)` 목록
@@ -186,21 +198,8 @@ pub fn load_contributions(
                 }),
             }
         }
-        for th in &ext.manifest.contributes.themes {
-            let p = safe_ext_path(&ext.dir, &th.path);
-            match p.and_then(|fp| {
-                let raw = std::fs::read_to_string(fp).map_err(|e| e.to_string())?;
-                Theme::from_toml(&raw).map_err(|e| e.to_string())
-            }) {
-                Ok(theme) => {
-                    let display = format!("{} ({})", theme.name, ext.manifest.name);
-                    out.themes.push((display, theme));
-                }
-                Err(msg) => errors.push(DiscoveryError {
-                    dir: ext.dir.clone(),
-                    message: format!("테마 파일 로드 실패 ({}): {msg}", th.path),
-                }),
-            }
+        if ext.manifest.native.is_none() {
+            load_declarative_themes(ext, &mut out.themes, errors);
         }
         out.keybindings.extend(ext.manifest.contributes.keybindings.clone());
 
@@ -226,6 +225,33 @@ pub fn load_contributions(
             let id = &ext.manifest.id;
             match LoadedNativePlugin::load(id, &ext.manifest.version, &ext.dir, library, native, budget) {
                 Ok(plugin) => {
+                    load_declarative_themes(ext, &mut out.themes, errors);
+                    // 네이티브 플러그인이 코드로 제공하는 커스텀 테마를 수집·검증한다 (Phase 23.1)
+                    match plugin.themes() {
+                        Ok(defs) => {
+                            // 플러그인이 반환한 각 테마 정의의 색상을 검증해 등록한다
+                            for def in defs {
+                                match convert_plugin_theme(def) {
+                                    Ok(theme) => {
+                                        let display_name = format!("{} ({})", theme.name, ext.manifest.name);
+                                        out.themes.push(ContributedTheme {
+                                            extension_id: id.clone(),
+                                            display_name,
+                                            theme,
+                                        });
+                                    }
+                                    Err(msg) => errors.push(DiscoveryError {
+                                        dir: ext.dir.clone(),
+                                        message: format!("네이티브 테마 정의 오류: {msg}"),
+                                    }),
+                                }
+                            }
+                        }
+                        Err(msg) => errors.push(DiscoveryError {
+                            dir: ext.dir.clone(),
+                            message: format!("네이티브 테마 조회 실패 ({library}): {msg}"),
+                        }),
+                    }
                     out.native_plugins.push(plugin);
                     for cmd in &ext.manifest.contributes.commands {
                         out.commands.push((id.clone(), cmd.clone()));
@@ -238,7 +264,7 @@ pub fn load_contributions(
                     out.sidebar_views.extend(ext.manifest.contributes.sidebar_views.iter().map(view));
                     out.settings_tabs.extend(ext.manifest.contributes.settings_tabs.iter().map(view));
                 }
-                // 이 확장의 화면과 커맨드만 빠지고 나머지 확장과 본체는 그대로 동작한다
+                // 이 확장의 테마, 화면, 커맨드만 빠지고 나머지 확장과 본체는 그대로 동작한다
                 Err(message) => errors.push(DiscoveryError {
                     dir: ext.dir.clone(),
                     message: format!("네이티브 플러그인 로드 실패 ({library}): {message}"),
@@ -247,6 +273,89 @@ pub fn load_contributions(
         }
     }
     out
+}
+
+/// 매니페스트의 선언형 테마 파일(`contributes.themes`)을 읽어 목록에 추가한다.
+fn load_declarative_themes(
+    ext: &DiscoveredExtension,
+    out: &mut Vec<ContributedTheme>,
+    errors: &mut Vec<DiscoveryError>,
+) {
+    // 선언된 각 테마 TOML 파일을 순서대로 파싱한다
+    for th in &ext.manifest.contributes.themes {
+        let p = safe_ext_path(&ext.dir, &th.path);
+        match p.and_then(|fp| {
+            let raw = std::fs::read_to_string(fp).map_err(|e| e.to_string())?;
+            Theme::from_toml(&raw).map_err(|e| e.to_string())
+        }) {
+            Ok(theme) => {
+                let display_name = format!("{} ({})", theme.name, ext.manifest.name);
+                out.push(ContributedTheme {
+                    extension_id: ext.manifest.id.clone(),
+                    display_name,
+                    theme,
+                });
+            }
+            Err(msg) => errors.push(DiscoveryError {
+                dir: ext.dir.clone(),
+                message: format!("테마 파일 로드 실패 ({}): {msg}", th.path),
+            }),
+        }
+    }
+}
+
+/// 네이티브 플러그인 SDK 의 [`ThemeDefinition`] 을 코어 [`Theme`] 으로 변환하고 모든 색상 문자열을 검증한다.
+pub fn convert_plugin_theme(def: ThemeDefinition) -> Result<Theme, String> {
+    let name = def.name.trim().to_string();
+    if name.is_empty() {
+        return Err("테마 이름이 비어 있습니다".into());
+    }
+    let id = def.id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let parse_color = |field: &str, raw: String| -> Result<Color, String> {
+        Color::try_from(raw).map_err(|e| format!("{name} ({field}): {e}"))
+    };
+    let kind = match def.kind {
+        ApiThemeKind::Light => ThemeKind::Light,
+        ApiThemeKind::Dark => ThemeKind::Dark,
+    };
+    let ui = UiColors {
+        background: parse_color("ui.background", def.ui.background)?,
+        foreground: parse_color("ui.foreground", def.ui.foreground)?,
+        gutter_background: parse_color("ui.gutter_background", def.ui.gutter_background)?,
+        gutter_foreground: parse_color("ui.gutter_foreground", def.ui.gutter_foreground)?,
+        current_line: parse_color("ui.current_line", def.ui.current_line)?,
+        selection: parse_color("ui.selection", def.ui.selection)?,
+        cursor: parse_color("ui.cursor", def.ui.cursor)?,
+        panel_background: parse_color("ui.panel_background", def.ui.panel_background)?,
+        border: parse_color("ui.border", def.ui.border)?,
+        accent: parse_color("ui.accent", def.ui.accent)?,
+        status_bar_background: parse_color("ui.status_bar_background", def.ui.status_bar_background)?,
+        status_bar_foreground: parse_color("ui.status_bar_foreground", def.ui.status_bar_foreground)?,
+        tab_active_background: parse_color("ui.tab_active_background", def.ui.tab_active_background)?,
+        tab_inactive_background: parse_color("ui.tab_inactive_background", def.ui.tab_inactive_background)?,
+        git_added: parse_color("ui.git_added", def.ui.git_added)?,
+        git_modified: parse_color("ui.git_modified", def.ui.git_modified)?,
+        git_deleted: parse_color("ui.git_deleted", def.ui.git_deleted)?,
+    };
+    let syntax = SyntaxColors {
+        comment: parse_color("syntax.comment", def.syntax.comment)?,
+        keyword: parse_color("syntax.keyword", def.syntax.keyword)?,
+        string: parse_color("syntax.string", def.syntax.string)?,
+        number: parse_color("syntax.number", def.syntax.number)?,
+        type_name: parse_color("syntax.type", def.syntax.type_name)?,
+        function: parse_color("syntax.function", def.syntax.function)?,
+        variable: parse_color("syntax.variable", def.syntax.variable)?,
+        constant: parse_color("syntax.constant", def.syntax.constant)?,
+        operator: parse_color("syntax.operator", def.syntax.operator)?,
+        punctuation: parse_color("syntax.punctuation", def.syntax.punctuation)?,
+        tag: parse_color("syntax.tag", def.syntax.tag)?,
+        attribute: parse_color("syntax.attribute", def.syntax.attribute)?,
+        macro_name: parse_color("syntax.macro", def.syntax.macro_name)?,
+        heading: parse_color("syntax.heading", def.syntax.heading)?,
+        link: parse_color("syntax.link", def.syntax.link)?,
+        invalid: parse_color("syntax.invalid", def.syntax.invalid)?,
+    };
+    Ok(Theme { id, name, kind, ui, syntax })
 }
 
 /// 확장 폴더 밖(`..` 등) 을 벗어나는 상대 경로를 차단한다.
@@ -272,6 +381,7 @@ mod tests {
         let found = discover(&root);
         assert!(found.errors.is_empty(), "{:?}", found.errors);
         assert!(found.extensions.iter().any(|e| e.manifest.id == "mdx.example-hello"));
+        assert!(found.extensions.iter().any(|e| e.manifest.id == "mdx.example-themes"));
     }
 
     #[test]
@@ -414,5 +524,26 @@ mod tests {
         assert!(Arc::ptr_eq(&again.native_plugins[0], &plugin));
         drop((again, active, plugin, options));
         assert_eq!(budget.used(), 0);
+    }
+
+    #[test]
+    fn converts_and_validates_native_plugin_theme_definitions() {
+        let mut def = ThemeDefinition::from_toml(include_str!("../../../assets/themes/dark.toml")).unwrap();
+        def.id = Some("custom-dark".into());
+        def.name = "커스텀 다크".into();
+        let converted = convert_plugin_theme(def.clone()).unwrap();
+        assert_eq!(converted.id.as_deref(), Some("custom-dark"));
+        assert_eq!(converted.name, "커스텀 다크");
+        assert_eq!(converted.kind, ThemeKind::Dark);
+
+        // 빈 이름과 잘못된 색상 값은 필드 이름을 포함한 오류로 거부해야 한다
+        let mut empty_name = def.clone();
+        empty_name.name = "   ".into();
+        assert!(convert_plugin_theme(empty_name).is_err());
+
+        let mut bad_color = def;
+        bad_color.ui.accent = "not-a-color".into();
+        let err = convert_plugin_theme(bad_color).unwrap_err();
+        assert!(err.contains("ui.accent"), "{err}");
     }
 }

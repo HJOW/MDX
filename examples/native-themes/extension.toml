@@ -1,0 +1,29 @@
+# 번들 네이티브 테마 플러그인 예제 매니페스트 (소스: examples/native-themes)
+# 배포판에는 이 파일과 같은 폴더에 mdx_example_themes.dll (Linux: libmdx_example_themes.so) 이 함께 들어간다.
+# 이 폴더를 삭제하거나 설정 → 확장 기능에서 끄면 베이지·빨강 테마만 사라지고 에디터는 기본 테마로 동작한다.
+
+id = "mdx.example-themes"
+name = "네이티브 테마 예제"
+version = "0.1.0"
+api_version = 2
+description = "베이지·빨강 2가지 추가 테마를 Rust 네이티브(DLL/SO) 플러그인으로 제공하는 번들 예제"
+authors = ["MDX"]
+native = "mdx_example_themes"
+
+[[contributes.commands]]
+id = "mdx.example-themes.applyBeige"
+title = "테마: 베이지 적용"
+description = "따뜻한 미색 배경의 베이지(Beige) 밝은 테마를 즉시 적용한다"
+kind = "mutating"
+
+[[contributes.commands]]
+id = "mdx.example-themes.applyRed"
+title = "테마: 빨강 적용"
+description = "깊이 있는 크림슨 배경의 빨강(Red) 어두운 테마를 즉시 적용한다"
+kind = "mutating"
+
+[[contributes.commands]]
+id = "mdx.example-themes.list"
+title = "테마: 추가 테마 목록"
+description = "이 네이티브 플러그인이 제공하는 베이지·빨강 테마 메타데이터를 조회한다"
+kind = "readOnly"

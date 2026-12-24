@@ -186,16 +186,17 @@ fn draw_settings_body(ui: &mut Ui, state: &mut AppState) -> bool {
                     }
                 });
 
+                let active_custom_name = state.active_custom_theme().map(|t| t.display_name.clone());
                 ui.horizontal(|ui| {
-                    ui.label("테마:");
+                    ui.label(format!("{}:", state.i18n.get("menu_view_theme")));
                     // 내장 테마 3종 선택
-                    for (pref, label) in [
-                        (ThemePreference::System, "시스템 따르기"),
-                        (ThemePreference::Light, "밝게"),
-                        (ThemePreference::Dark, "어둡게"),
+                    for (pref, key) in [
+                        (ThemePreference::System, "theme_system"),
+                        (ThemePreference::Light, "theme_light"),
+                        (ThemePreference::Dark, "theme_dark"),
                     ] {
-                        let active = state.config.custom_theme.is_none() && state.config.theme == pref;
-                        if ui.selectable_label(active, label).clicked() {
+                        let active = active_custom_name.is_none() && state.config.theme == pref;
+                        if ui.selectable_label(active, state.i18n.get(key)).clicked() {
                             state.config.custom_theme = None;
                             state.config.theme = pref;
                             state.theme_dirty = true;
@@ -206,10 +207,12 @@ fn draw_settings_body(ui: &mut Ui, state: &mut AppState) -> bool {
 
                 if !state.ext.custom_themes.is_empty() {
                     ui.horizontal_wrapped(|ui| {
-                        ui.label("확장 테마:");
-                        let names: Vec<String> = state.ext.custom_themes.iter().map(|(n, _)| n.clone()).collect();
+                        ui.label(format!("{}:", state.i18n.get("theme_extensions_label")));
+                        let names: Vec<String> =
+                            state.ext.custom_themes.iter().map(|t| t.display_name.clone()).collect();
+                        // 활성화된 확장이 기여한 커스텀 테마 선택 버튼을 순서대로 렌더링한다
                         for name in names {
-                            let active = state.config.custom_theme.as_deref() == Some(name.as_str());
+                            let active = active_custom_name.as_deref() == Some(name.as_str());
                             if ui.selectable_label(active, &name).clicked() {
                                 state.config.custom_theme = Some(name);
                                 state.theme_dirty = true;

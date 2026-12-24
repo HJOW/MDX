@@ -2198,6 +2198,7 @@ dependencies = [
  "mdx-ai-agent",
  "mdx-core",
  "mdx-example-native",
+ "mdx-example-themes",
  "mdx-ext-api",
  "mdx-ext-host",
  "mdx-git",
@@ -2237,6 +2238,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "mdx-example-themes"
+version = "0.1.0"
+dependencies = [
+ "mdx-ext-api",
+ "serde_json",
+]
+
+[[package]]
 name = "mdx-ext-api"
 version = "0.1.0"
 dependencies = [
@@ -2252,6 +2261,7 @@ version = "0.1.0"
 dependencies = [
  "mdx-core",
  "mdx-example-native",
+ "mdx-example-themes",
  "mdx-ext-api",
  "serde_json",
  "wasmi",

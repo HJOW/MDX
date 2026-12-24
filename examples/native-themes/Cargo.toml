@@ -1,0 +1,28 @@
+# 네이티브 테마 플러그인 예제 (PLAN.md Phase 23.3)
+#
+# 베이지(Beige)와 빨강(Red) 두 가지 테마를 본체 코드에 내장하지 않고
+# Rust 네이티브 플러그인(DLL/SO)으로 제공하며, 배포판 생성 시 extensions/example-themes/ 에 함께 번들된다.
+# 저장소 밖에서 독립된 플러그인으로 만들 때는 workspace 상속 대신 값을 직접 기입하고
+# mdx-ext-api 를 로컬 경로 또는 git 주소로 지정한다 (docs/EXTENSIONS.md 참고).
+
+[package]
+name = "mdx-example-themes"
+description = "MDX 추가 테마(베이지·빨강) 네이티브(DLL/SO) 플러그인 예제"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+# extension.toml 의 native 값과 같아야 한다 (Windows: mdx_example_themes.dll, Linux: libmdx_example_themes.so)
+name = "mdx_example_themes"
+# cdylib: MDX 가 런타임에 동적 로드하는 플러그인 / rlib: 통합 테스트 시 함께 빌드하기 위한 형식
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+mdx-ext-api.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

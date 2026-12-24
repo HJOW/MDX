@@ -552,17 +552,43 @@ pub fn apply_egui_theme(ctx: &egui::Context, theme: &Theme, font_size: f32) {
     let accent = to_color32(theme.ui.accent);
     let border = to_color32(theme.ui.border);
     let selection = to_color32(theme.ui.selection);
+    let current_line = to_color32(theme.ui.current_line);
+    let inactive_bg = to_color32(theme.ui.tab_inactive_background);
+    let hovered_bg = to_color32(theme.ui.status_bar_background);
 
     visuals.panel_fill = panel;
     visuals.window_fill = panel;
+    visuals.window_stroke = egui::Stroke::new(1.0, border);
     visuals.extreme_bg_color = bg;
-    visuals.faint_bg_color = to_color32(theme.ui.current_line);
+    visuals.faint_bg_color = current_line;
     visuals.selection.bg_fill = selection;
     visuals.selection.stroke = egui::Stroke::new(1.0, accent);
+
     visuals.widgets.noninteractive.bg_fill = panel;
+    visuals.widgets.noninteractive.weak_bg_fill = panel;
     visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0, fg);
     visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, border);
+
+    visuals.widgets.inactive.bg_fill = inactive_bg;
+    visuals.widgets.inactive.weak_bg_fill = inactive_bg;
+    visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, fg);
     visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, border);
+
+    visuals.widgets.hovered.bg_fill = hovered_bg;
+    visuals.widgets.hovered.weak_bg_fill = hovered_bg;
+    visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.5, fg);
+    visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, accent);
+
+    visuals.widgets.active.bg_fill = selection;
+    visuals.widgets.active.weak_bg_fill = selection;
+    visuals.widgets.active.fg_stroke = egui::Stroke::new(1.5, fg);
+    visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0, accent);
+
+    visuals.widgets.open.bg_fill = hovered_bg;
+    visuals.widgets.open.weak_bg_fill = hovered_bg;
+    visuals.widgets.open.fg_stroke = egui::Stroke::new(1.0, fg);
+    visuals.widgets.open.bg_stroke = egui::Stroke::new(1.0, accent);
+
     visuals.hyperlink_color = to_color32(theme.syntax.link);
 
     let mut style = (*ctx.global_style()).clone();

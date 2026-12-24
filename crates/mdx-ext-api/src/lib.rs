@@ -12,6 +12,7 @@
 
 pub mod native;
 pub mod sdk;
+pub mod theme;
 pub mod ui;
 
 use serde::Deserialize;

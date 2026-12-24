@@ -21,14 +21,14 @@ Markdown (.md) 파일 뷰어 (인쇄 지원) 및 편집기 역할을 모두 수�
 - **A4 인쇄 & PDF 내보내기**: 공용 페이지 분할, 흰 바탕 A4 인쇄 미리보기, `krilla` PDF 내보내기, Windows GDI / Linux CUPS 인쇄
 - **Git 연동 (VS Code 벤치마킹)**: 상태 감시, 나란히/인라인 Diff, 여백 변경 줄, 헝크·선택 줄 스테이징, 브랜치/원격/스태시, 병합 충돌 해결, 커밋/파일 기록 및 선택 버전 비교, Blame
 - **AI Agent (번들 플러그인)**: OpenCode·OpenAI API·Claude Platform·Ollama·LM Studio 를 여러 개 등록해 우측 사이드바에서 대화. 공급자·모델·추론 수준 선택, 문서 읽기·수정·폴더 검색·터미널 명령 실행, 민감한 작업의 권한 설정(수동 / 모두 허용)
-- **로컬 MCP & 확장 기능**: `mdx-mcp` stdio 중계(`--headless` 지원), 선언형 확장(`extension.toml`) + `wasmi` WASM 코드 확장 샌드박스(메모리·연료 제한) + Rust 네이티브 플러그인(DLL/SO, 우측 사이드바·설정 탭 화면 지원)
+- **로컬 MCP & 확장 기능**: `mdx-mcp` stdio 중계(`--headless` 지원), 선언형 확장(`extension.toml`) + `wasmi` WASM 코드 확장 샌드박스(메모리·연료 제한) + Rust 네이티브 플러그인(DLL/SO, 커스텀 테마 제공·우측 사이드바·설정 탭 화면 지원; **베이지·빨강 테마** 네이티브 플러그인 예제 번들 포함)
 
 ## 개발 및 검증
 
 ```sh
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
-cargo build            # 본체 + 번들 플러그인(AI Agent)
+cargo build            # 본체 + 번들 플러그인(AI Agent, 베이지·빨강 테마 예제)
 ./target/debug/mdx --bench-large 1024
 ./target/debug/mdx --info README.md
 ./target/debug/mdx --git-status

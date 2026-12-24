@@ -41,6 +41,7 @@
 | 추가 13. 파일·폴더 드래그 앤 드롭으로 열기 | Phase 20 | mdx-app(app, state) |
 | 추가 14. Rust 네이티브(DLL/SO) 플러그인 개발 방식 | Phase 21 | mdx-ext-api(native, ui, sdk), mdx-ext-host(native_runtime), mdx-app(ext_ui, native_ui) |
 | 추가 15. AI Agent 번들 플러그인 (우측 사이드바, 설정 탭, 공급자 관리) | Phase 22 | mdx-ai-agent, extensions/ai-agent, scripts/ |
+| 추가 16. 베이지·빨강 추가 테마 (네이티브 플러그인 예제 코드 및 배포판 번들) | Phase 23 | mdx-ext-api(theme, native, sdk), mdx-ext-host, mdx-app, examples/native-themes, extensions/example-themes, scripts/ |
 
 ---
 
@@ -81,6 +82,9 @@ mdx-app (동적 라이브러리: mdx_app.dll / libmdx_app.so + 테스트용 rlib
 
 mdx-ai-agent (네이티브 플러그인: mdx_ai_agent.dll / libmdx_ai_agent.so) ── AI 공급자 통신 · 대화 · 화면 정의 (→ mdx-ext-api 만)
    ▲  mdx-app 은 이 크레이트를 모른다. `extensions/ai-agent/` 폴더가 있으면 런타임에 로드하고, 없으면 관련 화면이 나타나지 않는다.
+
+mdx-example-themes (네이티브 플러그인 예제: mdx_example_themes.dll / libmdx_example_themes.so) ── 베이지·빨강 테마 제공 및 전환 (→ mdx-ext-api 만)
+   ▲  본체 코드에 테마를 내장하지 않고 `examples/native-themes/` 에 예제 코드로 두며, 배포판 `extensions/example-themes/` 에 함께 번들한다.
 ```
 
 ### 2.3 디렉터리 구조
@@ -92,11 +96,12 @@ MDX/
 ├─ .cargo/config.toml      Windows MSVC 정적 CRT 링크
 ├─ .gitattributes          *.sh=LF, *.bat=CRLF 강제
 ├─ crates/                 크레이트 12개 (§2.2, Phase 12 에서 mdx-launcher 분리, Phase 22 에서 mdx-ai-agent 추가)
-├─ examples/native-plugin/ 네이티브 플러그인 예제 (Rust cdylib, 배포판에는 넣지 않음)
+├─ examples/native-plugin/ 네이티브 플러그인 예제 — 화면·작업 스레드·커맨드 (Rust cdylib, 배포판에는 넣지 않음)
+├─ examples/native-themes/ 네이티브 테마 플러그인 예제 — 베이지·빨강 테마 (Rust cdylib, 배포판에 번들됨)
 ├─ assets/themes/          내장 테마 (light.toml, dark.toml) — mdx-core 에 include_str! 로 포함
 ├─ assets/syntaxes/        내장 추가 문법 정의 (.sublime-syntax: TypeScript, TOML, Kotlin, Dockerfile, PowerShell, INI, SQL)
 ├─ assets/i18n/            한국어/영어 UI 문자열 리소스 (ko.toml, en.toml)
-├─ extensions/             기본 제공 확장 (예제: example-hello, example-wasm-wordcount, 번들: ai-agent) — 배포판에 복사하고 ai-agent 에는 빌드한 DLL/SO 를 함께 넣음
+├─ extensions/             기본 제공 확장 (예제: example-hello, example-wasm-wordcount, example-themes, 번들: ai-agent) — 배포판에 복사하고 ai-agent, example-themes 에는 빌드한 DLL/SO 를 함께 넣음
 ├─ scripts/                dist.bat (Windows), dist.sh (Linux), gen_notices.ps1
 └─ dist/                   배포판 산출물 (mdx(.exe) + mdx_app.dll/libmdx_app.so + mdx-mcp(.exe) 동일 경로 배치, git 무시)
 ```
@@ -373,6 +378,12 @@ MDX/
   - 터미널 명령: Windows PowerShell / Linux `sh`, 작업 폴더에서 실행, 시간 제한·출력 크기 제한, 중지 시 하위 프로세스까지 종료
 - [x] 22.5 설정 창 「AI Agent」 탭과 MCP 커맨드(질문, 대화 조회, 중지, 새 대화, 공급자 목록)
 - [x] 22.6 배포 스크립트(bat, sh)에 번들 추가, `extensions/ai-agent` 폴더를 지워도 나머지 기능이 정상 동작하는지 확인
+
+### Phase 23 — 베이지·빨강 추가 테마 네이티브 플러그인 예제 및 배포판 번들
+- [x] 23.1 네이티브 플러그인 테마 기여·전환 API (`mdx-ext-api`, `mdx-core`, `mdx-ext-host`): 고정 C ABI(버전 1) 위에서 플러그인이 Rust 코드로 테마를 정의해 제공하는 `mdx_ext_api::theme` (`ThemeDefinition`), `NativePlugin::themes()`, 호스트 테마 전환 `Host::set_theme` 추가 및 `mdx-ext-host` 런타임 테마 수집·색상 검증
+- [x] 23.2 본체 테마 선택·시각 스타일 보강 (`mdx-core::command`, `mdx-app`): `view.setTheme` / `view.listThemes` 내장 커맨드(MCP 노출), 확장 테마 사용 중 `view.toggleTheme` 전환 보정, 상단 `보기 → 테마` 선택 메뉴, `설정 → 확장 기능` 의 실제 기여 테마 개수 반영, 유채색 테마(베이지·빨강) 위젯 색상 연동(`apply_egui_theme`)
+- [x] 23.3 베이지·빨강 테마 네이티브 플러그인 예제 구현 (`examples/native-themes`, `extensions/example-themes`): 본체 코드에 내장하지 않고 `examples/native-themes` 예제 크레이트(`mdx_example_themes` DLL/SO)에서 베이지(`beige`, 밝은 테마)와 빨강(`red`, 어두운 크림슨 테마) 2종 및 즉시 적용·목록 커맨드를 구현하고 워크스페이스와 연결
+- [x] 23.4 배포판 번들링 및 통합 검증 (`scripts/dist.bat`, `scripts/dist.sh`, 문서): Windows(x64/ARM64)·Linux(x86-64) 배포 스크립트에서 테마 플러그인을 함께 빌드해 `extensions/example-themes/` 에 번들하고, 로드·테마 전환·비활성/폴더 제거 폴백 테스트 및 가이드 문서 갱신
 
 ---
 

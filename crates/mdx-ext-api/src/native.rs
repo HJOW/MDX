@@ -36,6 +36,8 @@ pub mod plugin_methods {
     pub const UI_EVENT: &str = "ui.event";
     /// 플러그인이 `request_update` 를 호출한 뒤 본체 UI 스레드에서 한 번 불린다
     pub const TICK: &str = "tick";
+    /// 플러그인이 코드로 제공하는 커스텀 테마 목록 조회 (`null` → [`crate::theme::ThemeDefinition`] 배열, Phase 23.1)
+    pub const THEMES: &str = "theme.list";
 }
 
 /// 플러그인 → 본체 메시지 이름. 본체가 플러그인을 호출하는 동안, 같은 스레드에서만 쓸 수 있다.
@@ -48,6 +50,8 @@ pub mod host_methods {
     pub const EDITOR_REPLACE_RANGE: &str = "editor.replaceRange";
     /// 상태 표시줄 알림. `{ "message" }`
     pub const EDITOR_NOTIFY: &str = "editor.notify";
+    /// 에디터 활성 테마 즉시 전환. `{ "theme": string }` → 적용된 테마 정보 JSON (Phase 23.1)
+    pub const EDITOR_SET_THEME: &str = "editor.setTheme";
     /// 등록된 에디터 커맨드 목록 → [`crate::sdk::CommandInfo`] 배열
     pub const COMMAND_LIST: &str = "command.list";
     /// 에디터 커맨드 실행 예약. `{ "requestId", "command", "args" }`. 결과는 `command.result` 로 돌아온다

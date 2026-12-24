@@ -408,12 +408,39 @@ impl AppState {
         state
     }
 
-    /// 현재 유효 테마 (커스텀 확장 테마 지정 시 우선 적용)
+    /// 이름, 표시 이름 또는 고유 ID 로 등록된 확장 테마를 찾는다 (Phase 23.2).
+    pub fn find_custom_theme(&self, query: &str) -> Option<&mdx_ext_host::ContributedTheme> {
+        let key = query.trim();
+        if key.is_empty() {
+            return None;
+        }
+        self.ext
+            .custom_themes
+            .iter()
+            .find(|t| t.display_name == key || t.display_name.eq_ignore_ascii_case(key))
+            .or_else(|| {
+                self.ext
+                    .custom_themes
+                    .iter()
+                    .find(|t| t.theme.id.as_deref().is_some_and(|id| id.eq_ignore_ascii_case(key)))
+            })
+            .or_else(|| {
+                self.ext
+                    .custom_themes
+                    .iter()
+                    .find(|t| t.theme.name == key || t.theme.name.eq_ignore_ascii_case(key))
+            })
+    }
+
+    /// 현재 설정에 의해 실제로 선택된 확장 테마 항목을 돌려준다.
+    pub fn active_custom_theme(&self) -> Option<&mdx_ext_host::ContributedTheme> {
+        self.config.custom_theme.as_deref().and_then(|name| self.find_custom_theme(name))
+    }
+
+    /// 현재 유효 테마 (커스텀 확장 테마 지정 시 우선 적용, 비활성 시 내장 테마로 폴백)
     pub fn active_theme(&self) -> &Theme {
-        if let Some(custom_name) = &self.config.custom_theme
-            && let Some((_, theme)) = self.ext.custom_themes.iter().find(|(n, _)| n == custom_name)
-        {
-            return theme;
+        if let Some(custom) = self.active_custom_theme() {
+            return &custom.theme;
         }
         match self.config.theme {
             ThemePreference::Light => &self.light_theme,
@@ -886,15 +913,95 @@ impl AppState {
         let _ = self.config.save(&self.paths.config_file);
     }
 
-    /// 테마 전환 (Light <-> Dark)
+    /// 테마 전환 (Light <-> Dark). 확장 커스텀 테마가 선택되어 있었다면 해제하고 반대 밝기의 내장 테마로 전환한다.
     pub fn toggle_theme(&mut self) {
         let next = match self.active_theme().kind {
             mdx_core::theme::ThemeKind::Light => ThemePreference::Dark,
             mdx_core::theme::ThemeKind::Dark => ThemePreference::Light,
         };
+        self.config.custom_theme = None;
         self.config.theme = next;
         self.theme_dirty = true;
         let _ = self.config.save(&self.paths.config_file);
+    }
+
+    /// 내장 테마(`"system"`, `"light"`, `"dark"`) 또는 확장 테마(ID/이름/표시 이름)를 지정해 적용한다 (Phase 23.2).
+    pub fn set_theme_by_name(&mut self, requested: &str) -> Result<Value, String> {
+        let key = requested.trim();
+        if key.is_empty() {
+            return Err("테마 이름이 비어 있습니다".into());
+        }
+        if key.eq_ignore_ascii_case("system") {
+            self.config.custom_theme = None;
+            self.config.theme = ThemePreference::System;
+        } else if key.eq_ignore_ascii_case("light") || key.eq_ignore_ascii_case("mdx light") {
+            self.config.custom_theme = None;
+            self.config.theme = ThemePreference::Light;
+        } else if key.eq_ignore_ascii_case("dark") || key.eq_ignore_ascii_case("mdx dark") {
+            self.config.custom_theme = None;
+            self.config.theme = ThemePreference::Dark;
+        } else if let Some(display_name) = self.find_custom_theme(key).map(|t| t.display_name.clone()) {
+            self.config.custom_theme = Some(display_name);
+        } else {
+            return Err(format!("알 수 없는 테마: {key}"));
+        }
+        self.theme_dirty = true;
+        let _ = self.config.save(&self.paths.config_file);
+        Ok(self.current_theme_json())
+    }
+
+    /// 현재 활성 테마 요약 정보를 JSON 값으로 만든다.
+    pub fn current_theme_json(&self) -> Value {
+        let active = self.active_theme();
+        let active_custom = self.active_custom_theme();
+        json!({
+            "theme": active.name,
+            "id": active.id,
+            "kind": match active.kind {
+                mdx_core::theme::ThemeKind::Light => "light",
+                mdx_core::theme::ThemeKind::Dark => "dark",
+            },
+            "preference": self.config.theme,
+            "customTheme": active_custom.map(|t| t.display_name.as_str()),
+        })
+    }
+
+    /// 현재 선택 가능한 내장·확장 테마 목록을 JSON 값으로 만든다 (Phase 23.2).
+    pub fn list_themes_json(&self) -> Value {
+        let active_custom_name = self.active_custom_theme().map(|t| t.display_name.as_str());
+        let mut items = Vec::with_capacity(3 + self.ext.custom_themes.len());
+        // 내장 테마 선택지 3종 추가
+        for (id, name, pref) in [
+            ("system", "System", ThemePreference::System),
+            ("light", self.light_theme.name.as_str(), ThemePreference::Light),
+            ("dark", self.dark_theme.name.as_str(), ThemePreference::Dark),
+        ] {
+            items.push(json!({
+                "id": id,
+                "name": name,
+                "displayName": name,
+                "source": "builtin",
+                "active": active_custom_name.is_none() && self.config.theme == pref,
+            }));
+        }
+        // 확장이 기여한 커스텀 테마 항목 추가
+        for custom in &self.ext.custom_themes {
+            items.push(json!({
+                "id": custom.theme.id,
+                "name": custom.theme.name,
+                "displayName": custom.display_name,
+                "kind": match custom.theme.kind {
+                    mdx_core::theme::ThemeKind::Light => "light",
+                    mdx_core::theme::ThemeKind::Dark => "dark",
+                },
+                "source": custom.extension_id,
+                "active": active_custom_name == Some(custom.display_name.as_str()),
+            }));
+        }
+        json!({
+            "current": self.current_theme_json(),
+            "themes": items,
+        })
     }
 
     /// 활성 문서에서 검색 실행
@@ -1737,6 +1844,38 @@ pub fn build_command_registry() -> CommandRegistry<AppState> {
             s.toggle_theme();
             Ok(json!({ "theme": s.active_theme().name }))
         },
+    )
+    .unwrap();
+
+    reg.register(
+        CommandMeta::new(ids::VIEW_SET_THEME, "테마 지정")
+            .description("내장 테마('system', 'light', 'dark') 또는 확장 테마(ID·이름)를 지정해 적용한다")
+            .kind(CommandKind::Mutating)
+            .args_schema(json!({
+                "type": "object",
+                "properties": {
+                    "theme": {
+                        "type": "string",
+                        "description": "적용할 테마 ('system', 'light', 'dark' 또는 확장 테마 ID/이름)"
+                    }
+                },
+                "required": ["theme"]
+            })),
+        |s, args| {
+            let target = args
+                .get("theme")
+                .and_then(Value::as_str)
+                .ok_or_else(|| CommandError::InvalidArgs("theme 문자열 인자가 필요합니다".into()))?;
+            s.set_theme_by_name(target).map_err(CommandError::InvalidArgs)
+        },
+    )
+    .unwrap();
+
+    reg.register(
+        CommandMeta::new(ids::VIEW_LIST_THEMES, "테마 목록 조회")
+            .description("현재 활성 테마와 선택 가능한 내장·확장 테마 목록을 조회한다")
+            .kind(CommandKind::ReadOnly),
+        |s, _| Ok(s.list_themes_json()),
     )
     .unwrap();
 

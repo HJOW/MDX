@@ -303,6 +303,18 @@ impl LoadedNativePlugin {
         self.invoke(plugin_methods::COMMAND_RESULT, &params, bridge).map(|_| ())
     }
 
+    /// 플러그인이 Rust 코드로 제공하는 커스텀 테마 목록을 조회한다 (Phase 23.1).
+    ///
+    /// 테마 조회 메시지가 추가되기 전에 빌드된 구버전 플러그인은 빈 목록으로 처리해 하위 호환을 유지한다.
+    pub fn themes(&self) -> Result<Vec<mdx_ext_api::theme::ThemeDefinition>, String> {
+        let mut bridge = InitBridge;
+        match self.invoke(plugin_methods::THEMES, &Value::Null, &mut bridge) {
+            Ok(value) => serde_json::from_value(value).map_err(|e| format!("테마 목록 형식 오류: {e}")),
+            Err(err) if err.contains("지원하지 않는 메시지:") => Ok(Vec::new()),
+            Err(err) => Err(err),
+        }
+    }
+
     /// 메시지 하나를 보내고 결과 JSON 을 받는다.
     fn invoke(&self, method: &str, params: &Value, bridge: &mut dyn NativeHostBridge) -> Result<Value, String> {
         let (Some(invoke), Some(free_buffer)) = (self.api.invoke, self.api.free_buffer) else {

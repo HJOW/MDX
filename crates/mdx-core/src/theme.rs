@@ -188,6 +188,9 @@ pub struct SyntaxColors {
 /// 테마
 #[derive(Clone, Debug, Deserialize)]
 pub struct Theme {
+    /// 선택적 테마 고유 식별자 (예: "beige", "red" — 생략 가능, Phase 23)
+    #[serde(default)]
+    pub id: Option<String>,
     /// 테마 이름
     pub name: String,
     /// 밝기 종류
@@ -245,8 +248,12 @@ mod tests {
 
     #[test]
     fn builtin_themes_parse() {
-        assert_eq!(Theme::builtin_light().kind, ThemeKind::Light);
-        assert_eq!(Theme::builtin_dark().kind, ThemeKind::Dark);
+        let light = Theme::builtin_light();
+        let dark = Theme::builtin_dark();
+        assert_eq!(light.kind, ThemeKind::Light);
+        assert_eq!(dark.kind, ThemeKind::Dark);
+        assert_eq!(light.id, None);
+        assert_eq!(dark.id, None);
     }
 
     #[test]
